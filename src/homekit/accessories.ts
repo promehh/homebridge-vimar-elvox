@@ -55,11 +55,14 @@ export function setupButton(api: API, service: Service, press: () => Promise<voi
   const { Characteristic, HapStatusError, HAPStatus } = api.hap;
   const on = service.getCharacteristic(Characteristic.On);
   on.updateValue(false);
+  let timer: NodeJS.Timeout | undefined;
   on.onSet(async (v) => {
     if (!v) {
+      if (timer) { clearTimeout(timer); timer = undefined; }
       return;
     }
-    setTimeout(() => on.updateValue(false), Math.max(1, onSeconds) * 1000);
+    if (timer) { clearTimeout(timer); }
+    timer = setTimeout(() => { timer = undefined; on.updateValue(false); }, Math.max(1, onSeconds) * 1000);
     try {
       await press();
     } catch (e) {

@@ -48,11 +48,19 @@ export function setupButton(api, service, press, log, onSeconds = 1) {
     const { Characteristic, HapStatusError, HAPStatus } = api.hap;
     const on = service.getCharacteristic(Characteristic.On);
     on.updateValue(false);
+    let timer;
     on.onSet(async (v) => {
         if (!v) {
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
             return;
         }
-        setTimeout(() => on.updateValue(false), Math.max(1, onSeconds) * 1000);
+        if (timer) {
+            clearTimeout(timer);
+        }
+        timer = setTimeout(() => { timer = undefined; on.updateValue(false); }, Math.max(1, onSeconds) * 1000);
         try {
             await press();
         }
