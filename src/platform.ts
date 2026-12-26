@@ -104,7 +104,10 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       this.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
     }
 
-    const sync = () => this.syncActuators(c, plant, account, log);
+    const sync = () => {
+      this.syncActuators(c, plant, account, log);
+      this.syncPanels(c, plant, account, ffmpeg, log);
+    };
     sync();
     plant.on('phonebook', sync);
     plant.start();
@@ -129,6 +132,30 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       });
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, gone);
     }
+  }
+
+  /** Extra panels from the phonebook, each as its own bridged doorbell. */
+  private syncPanels(c: PlantConfig, plant: Plant, account: string, ffmpeg: FfmpegInfo | undefined, log: SafeLog): void {
+    const { hap } = this.api;
+    const extra = plant.panels.slice(1);
+    const keep = new Set<string>();
+    for (const panel of extra) {
+      const uuid = hap.uuid.generate(`${PLUGIN_NAME}:doorbell:${account}:${panel.gid}`);
+      keep.add(uuid);
+      if (this.used.has(uuid)) continue;
+      const name = panel.name || `Targa ${panel.gid}`;
+      const accessory = this.cached.get(uuid)
+        ?? new this.api.platformAccessory(name, uuid, hap.Categories.VIDEO_DOORBELL);
+      accessory.context.account = account;
+      accessory.context.panel = panel.gid;
+      setInfo(this.api, accessory, 'Videocitofono Due Fili Plus', panel.gid);
+      const door = plant.actuators.find((a) => a.kind === 'lock' && a.target === panel.gid);
+      this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg,
+        { doorName: door?.name || 'Porta', lock: c.lock, relockSeconds: c.relockSeconds, panel: panel.gid }, log));
+      this.publish(accessory);
+      log.info(`targa aggiuntiva: ${name}`);
+    }
+    this.remove((a) => a.context.account === account && a.context.panel && !keep.has(a.UUID));
   }
 
   /** Actuators of the configuration, then those of the phonebook that are not already there. */

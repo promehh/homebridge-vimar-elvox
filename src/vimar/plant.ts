@@ -4,7 +4,7 @@ import {
   DEFAULT_CAMERA_TARGET, DEFAULT_DOOR_COMMAND, DEFAULT_DOOR_TARGET, DEFAULT_STATUS_TARGETS, OPEN_CURRENT_COMMAND, OPEN_CURRENT_TARGET,
 } from '../settings.js';
 import type { MediaSession } from './media.js';
-import { type Actuator, downloadPhonebook, parseInitStatus, parsePhonebook } from './phonebook.js';
+import { type Actuator, type Panel, downloadPhonebook, parseInitStatus, parsePhonebook } from './phonebook.js';
 import type { Credentials } from './qr.js';
 import { type SafeLog, errText } from './redact.js';
 import { CallError, type EndReason, type Ring, SipClient } from './sipClient.js';
@@ -27,7 +27,7 @@ export interface PlantOptions {
 }
 
 export interface PlantEvents {
-  ring: [];
+  ring: [string];
   /** The ring preview, or the call, is over and nobody else has its media. */
   mediaEnded: [];
   media: [MediaSession];
@@ -127,7 +127,7 @@ export class Plant extends EventEmitter<PlantEvents> {
       this.store.state.lastPanel = r.caller;
       this.store.save();
     }
-    this.emit('ring');
+    this.emit('ring', r.caller);
     if (this.o.answerOnView && this.views.size) {
       void this.answer();
     }
@@ -165,7 +165,7 @@ export class Plant extends EventEmitter<PlantEvents> {
    * Someone opened the camera. During a ring they see the preview, otherwise the
    * panel is called. Resolves when there is media to show; `id` closes the view.
    */
-  async openView(id: object): Promise<void> {
+  async openView(id: object, panel = ''): Promise<void> {
     clearTimeout(this.grace);
     this.views.add(id);
     if (this.sip.currentRing) {
@@ -180,7 +180,7 @@ export class Plant extends EventEmitter<PlantEvents> {
     if (Date.now() - this.elsewhereAt < ELSEWHERE_SETTLE) {
       throw new CallError('un altro dispositivo è in conversazione con la targa');
     }
-    this.dialing ??= this.dial().finally(() => {
+    this.dialing ??= this.dial(panel).finally(() => {
       this.dialing = undefined;
     });
     await this.dialing;
@@ -202,9 +202,9 @@ export class Plant extends EventEmitter<PlantEvents> {
     }, VIEW_GRACE);
   }
 
-  private async dial(): Promise<void> {
+  private async dial(panel = ''): Promise<void> {
     const saved = this.store.state;
-    const chosen = this.o.cameraTarget || saved.phonebook?.camera || '';
+    const chosen = panel || this.o.cameraTarget || saved.phonebook?.camera || '';
     const first = chosen || DEFAULT_CAMERA_TARGET;
     this.log.info('chiamo la targa');
     const call = (t: string) => this.sip.dial(t, (m) => this.adopt(m, t, false));
@@ -257,6 +257,16 @@ export class Plant extends EventEmitter<PlantEvents> {
 
   get actuators(): Actuator[] {
     return this.store.state.phonebook?.actuators ?? [];
+  }
+
+  get panels(): Panel[] {
+    return this.store.state.phonebook?.panels ?? [];
+  }
+
+  /** Opens the lock actuator belonging to a panel, e.g. the internal panel's door. */
+  async openDoorFor(panel: string): Promise<void> {
+    const known = this.actuators.find((a) => a.kind === 'lock' && a.target === panel);
+    await this.command(known?.command || DEFAULT_DOOR_COMMAND, panel);
   }
 
   private get doorTarget(): string {

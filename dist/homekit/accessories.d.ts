@@ -13,6 +13,8 @@ export interface DoorbellConfig {
     doorName: string;
     lock: boolean;
     relockSeconds: number;
+    /** Panel gid this doorbell belongs to; '' = the main panel. */
+    panel?: string;
 }
 export declare class Doorbell {
     private readonly streaming;

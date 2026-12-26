@@ -15,6 +15,8 @@ export declare class VimarElvoxPlatform implements DynamicPlatformPlugin {
     private addPlant;
     private publish;
     private remove;
+    /** Extra panels from the phonebook, each as its own bridged doorbell. */
+    private syncPanels;
     /** Actuators of the configuration, then those of the phonebook that are not already there. */
     private syncActuators;
 }

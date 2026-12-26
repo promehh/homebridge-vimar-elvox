@@ -33,14 +33,16 @@ export class StreamingDelegate {
     ffmpeg;
     snapshots;
     log;
+    panel;
     controller;
     sessions = new Map();
-    constructor(api, plant, ffmpeg, snapshots, log) {
+    constructor(api, plant, ffmpeg, snapshots, log, panel = '') {
         this.api = api;
         this.plant = plant;
         this.ffmpeg = ffmpeg;
         this.snapshots = snapshots;
         this.log = log;
+        this.panel = panel;
         plant.on('media', (m) => {
             for (const s of this.sessions.values()) {
                 this.attach(s, m);
@@ -136,7 +138,7 @@ export class StreamingDelegate {
         }
         // The answer goes out at once: calling the panel takes a few seconds.
         callback();
-        this.plant.openView(s).catch((e) => {
+        this.plant.openView(s, this.panel).catch((e) => {
             this.log.warn(`video non disponibile: ${errText(e)}`);
             this.close(id, true);
         });

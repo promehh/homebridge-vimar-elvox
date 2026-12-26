@@ -92,7 +92,7 @@ export class Plant extends EventEmitter {
             this.store.state.lastPanel = r.caller;
             this.store.save();
         }
-        this.emit('ring');
+        this.emit('ring', r.caller);
         if (this.o.answerOnView && this.views.size) {
             void this.answer();
         }
@@ -126,7 +126,7 @@ export class Plant extends EventEmitter {
      * Someone opened the camera. During a ring they see the preview, otherwise the
      * panel is called. Resolves when there is media to show; `id` closes the view.
      */
-    async openView(id) {
+    async openView(id, panel = '') {
         clearTimeout(this.grace);
         this.views.add(id);
         if (this.sip.currentRing) {
@@ -141,7 +141,7 @@ export class Plant extends EventEmitter {
         if (Date.now() - this.elsewhereAt < ELSEWHERE_SETTLE) {
             throw new CallError('un altro dispositivo è in conversazione con la targa');
         }
-        this.dialing ??= this.dial().finally(() => {
+        this.dialing ??= this.dial(panel).finally(() => {
             this.dialing = undefined;
         });
         await this.dialing;
@@ -160,9 +160,9 @@ export class Plant extends EventEmitter {
             }
         }, VIEW_GRACE);
     }
-    async dial() {
+    async dial(panel = '') {
         const saved = this.store.state;
-        const chosen = this.o.cameraTarget || saved.phonebook?.camera || '';
+        const chosen = panel || this.o.cameraTarget || saved.phonebook?.camera || '';
         const first = chosen || DEFAULT_CAMERA_TARGET;
         this.log.info('chiamo la targa');
         const call = (t) => this.sip.dial(t, (m) => this.adopt(m, t, false));
@@ -212,6 +212,14 @@ export class Plant extends EventEmitter {
     // ─── commands ───────────────────────────────────────────────────────
     get actuators() {
         return this.store.state.phonebook?.actuators ?? [];
+    }
+    get panels() {
+        return this.store.state.phonebook?.panels ?? [];
+    }
+    /** Opens the lock actuator belonging to a panel, e.g. the internal panel's door. */
+    async openDoorFor(panel) {
+        const known = this.actuators.find((a) => a.kind === 'lock' && a.target === panel);
+        await this.command(known?.command || DEFAULT_DOOR_COMMAND, panel);
     }
     get doorTarget() {
         return this.o.doorTarget || this.store.state.phonebook?.door || DEFAULT_DOOR_TARGET;

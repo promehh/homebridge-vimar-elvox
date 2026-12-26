@@ -63,6 +63,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     private readonly ffmpeg: FfmpegInfo | undefined,
     private readonly snapshots: Snapshots,
     private readonly log: SafeLog,
+    private readonly panel = '',
   ) {
     plant.on('media', (m) => {
       for (const s of this.sessions.values()) {
@@ -167,7 +168,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     }
     // The answer goes out at once: calling the panel takes a few seconds.
     callback();
-    this.plant.openView(s).catch((e) => {
+    this.plant.openView(s, this.panel).catch((e) => {
       this.log.warn(`video non disponibile: ${errText(e)}`);
       this.close(id, true);
     });

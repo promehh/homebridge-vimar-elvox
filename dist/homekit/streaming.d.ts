@@ -9,9 +9,10 @@ export declare class StreamingDelegate implements CameraStreamingDelegate {
     private readonly ffmpeg;
     private readonly snapshots;
     private readonly log;
+    private readonly panel;
     controller: CameraController;
     private readonly sessions;
-    constructor(api: API, plant: Plant, ffmpeg: FfmpegInfo | undefined, snapshots: Snapshots, log: SafeLog);
+    constructor(api: API, plant: Plant, ffmpeg: FfmpegInfo | undefined, snapshots: Snapshots, log: SafeLog, panel?: string);
     handleSnapshotRequest(_request: SnapshotRequest, callback: SnapshotRequestCallback): void;
     prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): void;
     handleStreamRequest(request: StreamingRequest, callback: StreamRequestCallback): void;

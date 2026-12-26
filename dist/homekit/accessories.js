@@ -76,7 +76,7 @@ export class Doorbell {
         const { hap } = api;
         const { Service, Characteristic } = hap;
         const snapshots = new Snapshots(ffmpeg, log);
-        this.streaming = new StreamingDelegate(api, plant, ffmpeg, snapshots, log);
+        this.streaming = new StreamingDelegate(api, plant, ffmpeg, snapshots, log, c.panel ?? '');
         const options = {
             name: accessory.displayName,
             cameraStreamCount: 2,
@@ -104,13 +104,19 @@ export class Doorbell {
         accessory.configureController(controller);
         // The snapshot decoder starts with the media, so that the ring notification has its picture.
         plant.on('media', (m) => snapshots.attach(m));
-        plant.on('ring', () => controller.ringDoorbell());
+        plant.on('ring', (caller) => {
+            // Each panel rings its own doorbell; unknown callers ring the main one.
+            const known = plant.panels.some((x) => x.gid === caller);
+            if (c.panel ? caller === c.panel : !known || caller === plant.panels[0]?.gid) {
+                controller.ringDoorbell();
+            }
+        });
         const old = accessory.getService(Service.LockMechanism);
         if (c.lock) {
             const lock = old ?? accessory.addService(Service.LockMechanism, c.doorName);
             lock.setCharacteristic(Characteristic.Name, c.doorName);
             accessory.primaryService = lock;
-            setupLock(api, lock, c.relockSeconds, () => plant.openDoor(), log);
+            setupLock(api, lock, c.relockSeconds, () => (c.panel ? plant.openDoorFor(c.panel) : plant.openDoor()), log);
         }
         else if (old) {
             accessory.removeService(old);

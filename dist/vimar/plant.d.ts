@@ -1,7 +1,7 @@
 /** One plant: the SIP client plus the rules on when to call, answer, hang up and open. */
 import { EventEmitter } from 'node:events';
 import type { MediaSession } from './media.js';
-import { type Actuator } from './phonebook.js';
+import { type Actuator, type Panel } from './phonebook.js';
 import type { Credentials } from './qr.js';
 import { type SafeLog } from './redact.js';
 import { SipClient } from './sipClient.js';
@@ -21,7 +21,7 @@ export interface PlantOptions {
     storageDir: string;
 }
 export interface PlantEvents {
-    ring: [];
+    ring: [string];
     /** The ring preview, or the call, is over and nobody else has its media. */
     mediaEnded: [];
     media: [MediaSession];
@@ -55,7 +55,7 @@ export declare class Plant extends EventEmitter<PlantEvents> {
      * Someone opened the camera. During a ring they see the preview, otherwise the
      * panel is called. Resolves when there is media to show; `id` closes the view.
      */
-    openView(id: object): Promise<void>;
+    openView(id: object, panel?: string): Promise<void>;
     closeView(id: object): void;
     private scheduleHangup;
     private dial;
@@ -66,6 +66,9 @@ export declare class Plant extends EventEmitter<PlantEvents> {
     talk(): void;
     private answer;
     get actuators(): Actuator[];
+    get panels(): Panel[];
+    /** Opens the lock actuator belonging to a panel, e.g. the internal panel's door. */
+    openDoorFor(panel: string): Promise<void>;
     private get doorTarget();
     /** The panel and the command of the main door. */
     get door(): {
