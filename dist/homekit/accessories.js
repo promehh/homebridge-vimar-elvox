@@ -109,6 +109,7 @@ export class Doorbell {
         if (c.lock) {
             const lock = old ?? accessory.addService(Service.LockMechanism, c.doorName);
             lock.setCharacteristic(Characteristic.Name, c.doorName);
+            accessory.primaryService = lock;
             setupLock(api, lock, c.relockSeconds, () => plant.openDoor(), log);
         }
         else if (old) {
