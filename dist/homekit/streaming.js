@@ -43,7 +43,11 @@ export class StreamingDelegate {
         this.snapshots = snapshots;
         this.log = log;
         this.panel = panel;
-        plant.on('media', (m) => {
+        plant.on('media', (m, panel) => {
+            if (this.panel && panel !== this.panel)
+                return;
+            if (!this.panel && plant.panels.length > 1 && panel !== plant.panels[0].gid)
+                return;
             for (const s of this.sessions.values()) {
                 this.attach(s, m);
             }

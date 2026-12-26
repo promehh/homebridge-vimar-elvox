@@ -103,7 +103,11 @@ export class Doorbell {
         this.streaming.controller = controller;
         accessory.configureController(controller);
         // The snapshot decoder starts with the media, so that the ring notification has its picture.
-        plant.on('media', (m) => snapshots.attach(m));
+        plant.on('media', (m, panel) => {
+            if (c.panel ? panel === c.panel : plant.panels.length <= 1 || panel === plant.panels[0].gid) {
+                snapshots.attach(m);
+            }
+        });
         plant.on('ring', (caller) => {
             // Each panel rings its own doorbell; unknown callers ring the main one.
             const known = plant.panels.some((x) => x.gid === caller);

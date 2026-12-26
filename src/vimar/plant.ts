@@ -30,7 +30,7 @@ export interface PlantEvents {
   ring: [string];
   /** The ring preview, or the call, is over and nobody else has its media. */
   mediaEnded: [];
-  media: [MediaSession];
+  media: [MediaSession, string];
   registered: [boolean];
   phonebook: [];
 }
@@ -156,7 +156,7 @@ export class Plant extends EventEmitter<PlantEvents> {
         this.store.save();
       }
     });
-    this.emit('media', m);
+    this.emit('media', m, panel);
   }
 
   // ─── views ──────────────────────────────────────────────────────────

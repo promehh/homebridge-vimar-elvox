@@ -119,7 +119,7 @@ export class Plant extends EventEmitter {
                 this.store.save();
             }
         });
-        this.emit('media', m);
+        this.emit('media', m, panel);
     }
     // ─── views ──────────────────────────────────────────────────────────
     /**
