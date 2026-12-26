@@ -1,0 +1,63 @@
+{
+  "name": "homebridge-vimar-elvox",
+  "displayName": "Homebridge Vimar Elvox",
+  "version": "1.0.0",
+  "description": "Videocitofoni Elvox/Vimar Due Fili Plus (Tab 7S Up 40517 e simili) in Apple Home: campanello video, chiamata alla targa, apertura porta/cancello e attuatori, via cloud Vimar.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "license": "MIT",
+  "author": "promehh",
+  "homepage": "https://github.com/promehh/homebridge-vimar-elvox#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/promehh/homebridge-vimar-elvox.git"
+  },
+  "bugs": {
+    "url": "https://github.com/promehh/homebridge-vimar-elvox/issues"
+  },
+  "keywords": [
+    "homebridge-plugin",
+    "homekit",
+    "vimar",
+    "elvox",
+    "videocitofono",
+    "intercom",
+    "video-doorbell",
+    "due-fili-plus",
+    "40517",
+    "sip"
+  ],
+  "engines": {
+    "node": "^22.20.0 || ^24.0.0 || ^26.0.0",
+    "homebridge": "^1.8.0 || ^2.0.0"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "config.schema.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run build && npm run typecheck && node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "smoke": "npm run build && node test/smoke.ts"
+  },
+  "dependencies": {
+    "ffmpeg-for-homebridge": "^2.2.2",
+    "jpeg-js": "^0.4.4",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "@types/pngjs": "^6.0.5",
+    "homebridge": "^2.6.0",
+    "typescript": "^5.9.0"
+  }
+}

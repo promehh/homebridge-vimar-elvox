@@ -1,0 +1,24 @@
+name: Problema o segnalazione di compatibilità
+description: Qualcosa non funziona, oppure vuoi dire che funziona sul tuo Tab
+body:
+  - type: markdown
+    attributes:
+      value: "**Non allegare mai il QR di abbinamento, né la foto né il testo: contiene la password del citofono.**"
+  - type: input
+    id: tab
+    attributes: { label: Articolo del Tab, placeholder: "40517" }
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes: { label: Versioni di plugin / Homebridge / Node, placeholder: "1.0.0 / 2.6.0 / 26" }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: Cosa succede e cosa ti aspettavi }
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log con "Log dettagliato" attivo
+      description: Le credenziali sono già nascoste, ma ricontrolla prima di incollare.
+      render: text

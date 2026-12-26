@@ -1,0 +1,143 @@
+{
+  "pluginAlias": "VimarElvox",
+  "pluginType": "platform",
+  "singular": true,
+  "strictValidation": false,
+  "headerDisplay": "Videocitofoni **Elvox/Vimar Due Fili Plus** (Tab 7S Up 40517 e simili) in Apple Home. Il QR di abbinamento contiene la password del citofono: non condividerlo e non pubblicarlo.",
+  "footerDisplay": "Guida e risoluzione problemi: [README](https://github.com/promehh/homebridge-vimar-elvox#readme)",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string", "title": "Nome della piattaforma", "default": "Vimar Elvox", "required": true },
+      "plants": {
+        "type": "array",
+        "title": "Impianti",
+        "description": "Uno per ogni impianto dell’app View che ha un videocitofono. Se nell’app scegli tra casa e condominio, qui serve quello su cui suona il campanello (di solito il condominio).",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string", "title": "Nome", "default": "Condominio", "required": true,
+              "description": "È anche il nome del campanello in Casa."
+            },
+            "pairingQr": {
+              "type": "string", "title": "Testo del QR di abbinamento",
+              "description": "La lunga stringa contenuta nel QR che il Tab mostra per abbinare l’app View. Leggila con uno strumento che non la invii su Internet (vedi README)."
+            },
+            "pairingQrImage": {
+              "type": "string", "title": "Oppure: percorso di una foto del QR", "placeholder": "/var/lib/homebridge/qr.jpg",
+              "description": "JPEG o PNG sul dispositivo dove gira Homebridge. Usato solo se il testo qui sopra è vuoto."
+            },
+            "doorName": { "type": "string", "title": "Nome della serratura", "default": "Porta" },
+            "lock": { "type": "boolean", "title": "Mostra la serratura nel campanello", "default": true },
+            "relockSeconds": {
+              "type": "integer", "title": "Secondi prima che la serratura torni chiusa in Casa", "default": 5, "minimum": 1, "maximum": 60
+            },
+            "importPhonebook": {
+              "type": "boolean", "title": "Rileva porta, targa e attuatori dall’impianto", "default": true,
+              "description": "Li legge dalla rubrica dell’impianto sul cloud Vimar, come l’app View."
+            },
+            "actuators": {
+              "type": "array", "title": "Attuatori aggiuntivi",
+              "description": "Solo per quelli che non vengono rilevati da soli.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "title": "Nome", "placeholder": "Cancello" },
+                  "command": { "type": "string", "title": "Comando", "placeholder": "OPEN_2F", "maxLength": 64 },
+                  "target": {
+                    "type": "string", "title": "ID della targa", "placeholder": "55001", "pattern": "^[0-9]{0,10}$",
+                    "description": "Vuoto = la targa che apre la porta."
+                  },
+                  "type": {
+                    "type": "string", "title": "Tipo", "default": "lock",
+                    "oneOf": [
+                      { "title": "Serratura (porta, cancello)", "enum": ["lock"] },
+                      { "title": "Pulsante (luce, altro)", "enum": ["switch"] }
+                    ]
+                  }
+                }
+              }
+            },
+            "hiddenActuators": {
+              "type": "array", "title": "Attuatori da nascondere",
+              "description": "Nomi, come compaiono in Casa, di attuatori rilevati che non vuoi.",
+              "items": { "type": "string", "title": "Nome" }
+            },
+            "answerOnView": {
+              "type": "boolean", "title": "Rispondi quando apri il video durante lo squillo", "default": false,
+              "description": "Spento: vedi l’anteprima senza rispondere, e rispondi quando parli."
+            },
+            "openCurrent": {
+              "type": "boolean", "title": "Durante uno squillo apri l’ingresso che sta chiamando (OPEN_CURRENT)", "default": false,
+              "description": "Per i condomini con più targhe dietro un gateway, dove l’app View apre solo durante la chiamata."
+            },
+            "highQuality": {
+              "type": "boolean", "title": "Chiedi alla targa il video ad alta qualità", "default": false,
+              "description": "Immagine più nitida, ma tramite il cloud può bloccarsi o arrivare in ritardo."
+            },
+            "bridged": {
+              "type": "boolean", "title": "Campanello dentro il bridge", "default": false,
+              "description": "Spento (consigliato): il campanello è un accessorio separato, da aggiungere a parte in Casa."
+            },
+            "cameraTarget": {
+              "type": "string", "title": "ID della targa da chiamare per il video", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$"
+            },
+            "doorTarget": { "type": "string", "title": "ID della targa che apre la porta", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$" },
+            "doorCommand": { "type": "string", "title": "Comando di apertura della porta", "placeholder": "automatico", "maxLength": 64 },
+            "statusTarget": {
+              "type": "string", "title": "ID a cui chiedere la rubrica (PICG)", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$"
+            },
+            "maxViewSeconds": {
+              "type": "integer", "title": "Durata massima della vista senza parlare (secondi)", "default": 120, "minimum": 15, "maximum": 300,
+              "description": "Mentre guardi, la targa è occupata anche per gli altri appartamenti."
+            },
+            "maxCallSeconds": {
+              "type": "integer", "title": "Durata massima di una chiamata (secondi)", "default": 300, "minimum": 30, "maximum": 600
+            }
+          }
+        }
+      },
+      "deviceName": {
+        "type": "string", "title": "Nome con cui Homebridge si presenta all’impianto", "default": "Homebridge", "pattern": "^[ -~]*$"
+      },
+      "ffmpegPath": { "type": "string", "title": "Percorso di ffmpeg", "placeholder": "quello incluso nel plugin" },
+      "debug": {
+        "type": "boolean", "title": "Log dettagliato", "default": false, "description": "Le credenziali restano nascoste anche così."
+      }
+    }
+  },
+  "layout": [
+    "name",
+    {
+      "key": "plants",
+      "type": "array",
+      "title": "Impianti",
+      "buttonText": "Aggiungi impianto",
+      "items": [
+        "plants[].name", "plants[].pairingQr", "plants[].pairingQrImage", "plants[].doorName", "plants[].importPhonebook",
+        {
+          "type": "fieldset", "title": "Attuatori", "expandable": true, "expanded": false,
+          "items": [
+            {
+              "key": "plants[].actuators", "type": "array", "buttonText": "Aggiungi attuatore",
+              "items": [
+                "plants[].actuators[].name", "plants[].actuators[].command", "plants[].actuators[].target", "plants[].actuators[].type"
+              ]
+            },
+            "plants[].hiddenActuators"
+          ]
+        },
+        {
+          "type": "fieldset", "title": "Opzioni avanzate", "expandable": true, "expanded": false,
+          "items": [
+            "plants[].answerOnView", "plants[].openCurrent", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
+            "plants[].cameraTarget", "plants[].doorTarget", "plants[].doorCommand", "plants[].statusTarget",
+            "plants[].maxViewSeconds", "plants[].maxCallSeconds"
+          ]
+        }
+      ]
+    },
+    { "type": "fieldset", "title": "Altro", "expandable": true, "expanded": false, "items": ["deviceName", "ffmpegPath", "debug"] }
+  ]
+}

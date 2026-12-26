@@ -1,0 +1,361 @@
+/** One plant: the SIP client plus the rules on when to call, answer, hang up and open. */
+import { EventEmitter } from 'node:events';
+import {
+  DEFAULT_CAMERA_TARGET, DEFAULT_DOOR_COMMAND, DEFAULT_DOOR_TARGET, DEFAULT_STATUS_TARGETS, OPEN_CURRENT_COMMAND, OPEN_CURRENT_TARGET,
+} from '../settings.js';
+import type { MediaSession } from './media.js';
+import { type Actuator, downloadPhonebook, parseInitStatus, parsePhonebook } from './phonebook.js';
+import type { Credentials } from './qr.js';
+import { type SafeLog, errText } from './redact.js';
+import { CallError, type EndReason, type Ring, SipClient } from './sipClient.js';
+import { Store } from './store.js';
+
+export interface PlantOptions {
+  credentials: Credentials;
+  deviceName: string;
+  cameraTarget: string;
+  doorTarget: string;
+  doorCommand: string;
+  statusTarget: string;
+  openCurrent: boolean;
+  answerOnView: boolean;
+  importPhonebook: boolean;
+  videoKbps: number;
+  maxViewSeconds: number;
+  maxCallSeconds: number;
+  storageDir: string;
+}
+
+export interface PlantEvents {
+  ring: [];
+  /** The ring preview, or the call, is over and nobody else has its media. */
+  mediaEnded: [];
+  media: [MediaSession];
+  registered: [boolean];
+  phonebook: [];
+}
+
+/** After another device answered, a view must not call a panel that is busy with it. */
+const ELSEWHERE_SETTLE = 15_000;
+/** Home closes and reopens a stream when it goes full screen. */
+const VIEW_GRACE = 2000;
+
+export class Plant extends EventEmitter<PlantEvents> {
+  readonly sip: SipClient;
+  private readonly store: Store;
+  private readonly views = new Set<object>();
+  private dialing?: Promise<void>;
+  private elsewhereAt = 0;
+  private limit?: NodeJS.Timeout;
+  private grace?: NodeJS.Timeout;
+  private voiceHeard = false;
+  private statusTimer?: NodeJS.Timeout;
+  private statusAsked = false;
+  private statusSeen?: () => void;
+  private fetching = false;
+
+  constructor(private readonly o: PlantOptions, private readonly log: SafeLog) {
+    super();
+    this.setMaxListeners(30);
+    const c = o.credentials;
+    log.redactor.add(c.password, c.user, c.domain, c.domain.split('.')[0]);
+    this.store = new Store(o.storageDir, `${c.user}@${c.domain}`, log);
+    log.redactor.add(this.store.state.imei, this.store.state.uuid);
+    this.sip = new SipClient({
+      credentials: c, deviceName: o.deviceName, imei: this.store.state.imei, uuid: this.store.state.uuid, videoKbps: o.videoKbps,
+    }, log);
+
+    this.sip.on('registered', (up) => {
+      this.emit('registered', up);
+      if (up && !this.statusAsked && o.importPhonebook) {
+        this.statusAsked = true;
+        this.statusTimer = setTimeout(() => void this.askStatus(), 3000);
+      }
+    });
+    this.sip.on('ring', (r) => this.onRing(r));
+    this.sip.on('ringEnded', (_r, why) => this.onRingEnded(why));
+    this.sip.on('callStarted', (call) => {
+      this.voiceHeard = false;
+      this.armLimit(call.incoming ? o.maxCallSeconds : Math.min(o.maxViewSeconds, o.maxCallSeconds), call.startedAt);
+      this.log.info(call.incoming ? 'risposto allo squillo' : 'collegato alla targa');
+      if (!this.views.size) {
+        this.scheduleHangup();
+      }
+    });
+    this.sip.on('callEnded', (_c, why) => {
+      clearTimeout(this.limit);
+      if (why === 'elsewhere') {
+        this.elsewhereAt = Date.now();
+      }
+      this.log.info(why === 'remote' ? 'chiamata chiusa dalla targa' : 'chiamata terminata');
+      this.emit('mediaEnded');
+    });
+    this.sip.on('plantMessage', (body) => {
+      for (const line of body.split(/\r?\n/)) {
+        this.onPlantLine(line.trim());
+      }
+    });
+  }
+
+  start(): void {
+    this.sip.start();
+  }
+
+  async stop(): Promise<void> {
+    clearTimeout(this.statusTimer);
+    clearTimeout(this.grace);
+    clearTimeout(this.limit);
+    await this.sip.stop();
+  }
+
+  get media(): MediaSession | undefined {
+    return this.sip.currentCall?.media ?? this.sip.currentRing?.media;
+  }
+
+  get ringing(): boolean {
+    return !!this.sip.currentRing;
+  }
+
+  // ─── ring ───────────────────────────────────────────────────────────
+
+  private onRing(r: Ring): void {
+    this.log.info(`squillo${r.hasVideo ? ' con anteprima video' : ''}`);
+    if (r.media) {
+      this.adopt(r.media, r.caller, true);
+    }
+    if (r.hasVideo && /^\d{1,10}$/.test(r.caller) && this.store.state.lastPanel !== r.caller) {
+      this.store.state.lastPanel = r.caller;
+      this.store.save();
+    }
+    this.emit('ring');
+    if (this.o.answerOnView && this.views.size) {
+      void this.answer();
+    }
+  }
+
+  private onRingEnded(why: EndReason): void {
+    if (why === 'elsewhere') {
+      this.elsewhereAt = Date.now();
+    }
+    this.log.info(why === 'elsewhere' ? 'squillo: ha risposto un altro dispositivo' : 'squillo terminato');
+    this.emit('mediaEnded');
+  }
+
+  private adopt(m: MediaSession, panel: string, incoming: boolean): void {
+    // The two directions have different resolutions, hence different parameter sets.
+    const key = `${panel}:${incoming ? 'in' : 'out'}`;
+    const known = this.store.state.parameterSets?.[key];
+    if (known) {
+      m.seedParameterSets(Buffer.from(known[0], 'base64'), Buffer.from(known[1], 'base64'));
+    }
+    m.on('parameterSets', (sps, pps) => {
+      const now: [string, string] = [sps.toString('base64'), pps.toString('base64')];
+      const old = this.store.state.parameterSets?.[key];
+      if (old?.[0] !== now[0] || old[1] !== now[1]) {
+        this.store.state.parameterSets = { ...this.store.state.parameterSets, [key]: now };
+        this.store.save();
+      }
+    });
+    this.emit('media', m);
+  }
+
+  // ─── views ──────────────────────────────────────────────────────────
+
+  /**
+   * Someone opened the camera. During a ring they see the preview, otherwise the
+   * panel is called. Resolves when there is media to show; `id` closes the view.
+   */
+  async openView(id: object): Promise<void> {
+    clearTimeout(this.grace);
+    this.views.add(id);
+    if (this.sip.currentRing) {
+      if (this.o.answerOnView) {
+        await this.answer();
+      }
+      return;
+    }
+    if (this.sip.currentCall) {
+      return;
+    }
+    if (Date.now() - this.elsewhereAt < ELSEWHERE_SETTLE) {
+      throw new CallError('un altro dispositivo è in conversazione con la targa');
+    }
+    this.dialing ??= this.dial().finally(() => {
+      this.dialing = undefined;
+    });
+    await this.dialing;
+  }
+
+  closeView(id: object): void {
+    if (this.views.delete(id) && !this.views.size) {
+      this.scheduleHangup();
+    }
+  }
+
+  private scheduleHangup(): void {
+    clearTimeout(this.grace);
+    this.grace = setTimeout(() => {
+      // A ring that was only looked at keeps ringing.
+      if (!this.views.size && (this.sip.currentCall || this.dialing)) {
+        void this.sip.hangup();
+      }
+    }, VIEW_GRACE);
+  }
+
+  private async dial(): Promise<void> {
+    const saved = this.store.state;
+    const chosen = this.o.cameraTarget || saved.phonebook?.camera || '';
+    const first = chosen || DEFAULT_CAMERA_TARGET;
+    this.log.info('chiamo la targa');
+    const call = (t: string) => this.sip.dial(t, (m) => this.adopt(m, t, false));
+    try {
+      await call(first);
+    } catch (e) {
+      const last = saved.lastPanel;
+      if (e instanceof CallError && (e.code === 404 || e.code === 604) && !this.o.cameraTarget && last && last !== first) {
+        this.log.info('targa predefinita inesistente: chiamo l’ultima che ha suonato');
+        await call(last);
+        return;
+      }
+      throw e;
+    }
+  }
+
+  private armLimit(seconds: number, startedAt: number): void {
+    clearTimeout(this.limit);
+    this.limit = setTimeout(() => {
+      this.log.info('durata massima raggiunta: chiudo la chiamata');
+      void this.sip.hangup();
+    }, Math.max(0, startedAt + seconds * 1000 - Date.now()));
+  }
+
+  /** Voice from the phone, PCMU. */
+  sendVoice(ulaw: Buffer): void {
+    this.sip.currentCall?.media.sendAudio(ulaw);
+  }
+
+  /** The person started talking: it answers a ring, and a view becomes a conversation. */
+  talk(): void {
+    const call = this.sip.currentCall;
+    if (this.sip.currentRing) {
+      void this.answer();
+    } else if (call && !call.incoming && !this.voiceHeard) {
+      this.voiceHeard = true;
+      this.armLimit(this.o.maxCallSeconds, call.startedAt);
+    }
+  }
+
+  private async answer(): Promise<void> {
+    try {
+      await this.sip.answer();
+    } catch (e) {
+      this.log.warn(`risposta allo squillo non riuscita: ${errText(e)}`);
+    }
+  }
+
+  // ─── commands ───────────────────────────────────────────────────────
+
+  get actuators(): Actuator[] {
+    return this.store.state.phonebook?.actuators ?? [];
+  }
+
+  private get doorTarget(): string {
+    return this.o.doorTarget || this.store.state.phonebook?.door || DEFAULT_DOOR_TARGET;
+  }
+
+  /** The panel and the command of the main door. */
+  get door(): { target: string; command: string } {
+    const target = this.doorTarget;
+    const known = this.actuators.find((a) => a.kind === 'lock' && (a.target || target) === target);
+    return { target, command: this.o.doorCommand || known?.command || DEFAULT_DOOR_COMMAND };
+  }
+
+  async openDoor(): Promise<void> {
+    if (this.o.openCurrent && (this.sip.currentRing || this.sip.currentCall?.incoming)) {
+      await this.command(OPEN_CURRENT_COMMAND, OPEN_CURRENT_TARGET);
+      return;
+    }
+    const { target, command } = this.door;
+    await this.command(command, target);
+  }
+
+  /** Runs a command. Never repeated by itself: a second copy could open twice. */
+  async command(command: string, target = ''): Promise<void> {
+    const to = target || this.doorTarget;
+    const r = await this.sip.sendMessage(to, command, 'command');
+    if (r.ok) {
+      this.log.info(`comando ${command} eseguito`);
+      return;
+    }
+    if (r.code === 202) {
+      throw new Error(`comando ${command}: accodato dal cloud, nessun dispositivo lo ha confermato`);
+    }
+    throw new Error(r.code === null
+      ? `comando ${command}: nessuna conferma (potrebbe comunque essere arrivato)`
+      : `comando ${command}: rifiutato (${r.code})`);
+  }
+
+  // ─── phonebook ──────────────────────────────────────────────────────
+
+  private async askStatus(): Promise<void> {
+    for (const t of this.o.statusTarget ? [this.o.statusTarget] : DEFAULT_STATUS_TARGETS) {
+      try {
+        const reply = new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 25_000);
+          this.statusSeen = () => {
+            clearTimeout(timer);
+            resolve(true);
+          };
+        });
+        const r = await this.sip.sendMessage(t, 'GET_INIT_STATUS', 'blue');
+        if ((r.ok || r.code === 202 || r.code === null) && await reply) {
+          return;
+        }
+        this.statusSeen?.();
+      } catch (e) {
+        this.log.debug(`stato dell’impianto non letto: ${errText(e)}`);
+      }
+    }
+    if (!this.store.state.phonebook) {
+      this.log.info('l’impianto non ha fornito la rubrica: uso porta e targa predefinite o quelle in configurazione');
+    }
+  }
+
+  private onPlantLine(line: string): void {
+    const kind = line.split(';', 1)[0].toUpperCase();
+    if (kind === 'GET_INIT_STATUS_REPLY') {
+      const p = parseInitStatus(line);
+      this.log.redactor.add(p.token);
+      if (p.token && p.rubrica_ver) {
+        this.statusSeen?.();
+        void this.fetchPhonebook(p.token, p.rubrica_ver, p.GID || this.o.credentials.gid);
+      } else {
+        this.log.debug('stato dell’impianto senza rubrica');
+      }
+    } else if (kind === 'NEW_PHONEBOOK' && this.o.importPhonebook) {
+      clearTimeout(this.statusTimer);
+      this.statusTimer = setTimeout(() => void this.askStatus(), 10_000);
+    } else if (kind === 'C' && /;ANSWERED$/i.test(line) && !this.sip.currentCall?.incoming) {
+      this.elsewhereAt = Date.now();
+    }
+  }
+
+  private async fetchPhonebook(token: string, version: string, apartment: string): Promise<void> {
+    if (this.fetching || this.store.state.phonebook?.version === version) {
+      return;
+    }
+    this.fetching = true;
+    try {
+      const { domain, proxy } = this.o.credentials;
+      const book = await parsePhonebook(await downloadPhonebook(domain, proxy, token, version), apartment);
+      this.store.state.phonebook = { ...book, version };
+      this.store.save();
+      this.log.info(`rubrica dell’impianto letta: ${book.actuators.length} attuatori`);
+      this.emit('phonebook');
+    } catch (e) {
+      this.log.warn(`rubrica dell’impianto non letta: ${errText(e)}`);
+    } finally {
+      this.fetching = false;
+    }
+  }
+}
