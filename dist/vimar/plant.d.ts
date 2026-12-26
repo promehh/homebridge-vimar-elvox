@@ -46,7 +46,10 @@ export declare class Plant extends EventEmitter<PlantEvents> {
     constructor(o: PlantOptions, log: SafeLog);
     start(): void;
     stop(): Promise<void>;
+    private mediaPanel;
     get media(): MediaSession | undefined;
+    /** Panel the current media belongs to, '' when none. */
+    get currentPanel(): string;
     get ringing(): boolean;
     private onRing;
     private onRingEnded;

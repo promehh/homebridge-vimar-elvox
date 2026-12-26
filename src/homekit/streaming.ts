@@ -165,7 +165,10 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     }, 5000);
 
     const media = this.plant.media;
-    if (media) {
+    const mine = this.panel
+      ? this.plant.currentPanel === this.panel
+      : this.plant.panels.length <= 1 || this.plant.currentPanel === this.plant.panels[0].gid;
+    if (media && mine) {
       this.attach(s, media);
     }
     // The answer goes out at once: calling the panel takes a few seconds.

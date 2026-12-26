@@ -108,8 +108,15 @@ export class Plant extends EventEmitter<PlantEvents> {
     await this.sip.stop();
   }
 
+  private mediaPanel = '';
+
   get media(): MediaSession | undefined {
     return this.sip.currentCall?.media ?? this.sip.currentRing?.media;
+  }
+
+  /** Panel the current media belongs to, '' when none. */
+  get currentPanel(): string {
+    return this.media ? this.mediaPanel : '';
   }
 
   get ringing(): boolean {
@@ -156,6 +163,7 @@ export class Plant extends EventEmitter<PlantEvents> {
         this.store.save();
       }
     });
+    this.mediaPanel = panel;
     this.emit('media', m, panel);
   }
 

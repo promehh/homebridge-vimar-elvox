@@ -76,8 +76,13 @@ export class Plant extends EventEmitter {
         clearTimeout(this.limit);
         await this.sip.stop();
     }
+    mediaPanel = '';
     get media() {
         return this.sip.currentCall?.media ?? this.sip.currentRing?.media;
+    }
+    /** Panel the current media belongs to, '' when none. */
+    get currentPanel() {
+        return this.media ? this.mediaPanel : '';
     }
     get ringing() {
         return !!this.sip.currentRing;
@@ -119,6 +124,7 @@ export class Plant extends EventEmitter {
                 this.store.save();
             }
         });
+        this.mediaPanel = panel;
         this.emit('media', m, panel);
     }
     // ─── views ──────────────────────────────────────────────────────────
