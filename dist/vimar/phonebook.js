@@ -106,13 +106,18 @@ export async function parsePhonebook(file, apartment) {
                 kind: field(r, 'ICON').toUpperCase() === 'DOOR' ? 'lock' : 'switch',
             })).filter((a) => validCommand(a.command));
             let camera = '';
+            let panels = [];
             if (tables.has('PHONEBOOK')) {
                 const book = all('SELECT * FROM PHONEBOOK ORDER BY ID');
                 camera = gid(field(book.find((r) => field(r, 'GID') === apartment) ?? {}, 'AUTO'))
                     || book.filter((r) => ['PE', 'PE_EXT'].includes(field(r, 'TYPE').toUpperCase())).map((r) => gid(field(r, 'GID'))).find(Boolean)
                     || '';
+                panels = book
+                    .filter((r) => ['PE', 'PE_EXT'].includes(field(r, 'TYPE').toUpperCase()))
+                    .map((r) => ({ gid: gid(field(r, 'GID')), name: field(r, 'NAME'), type: field(r, 'TYPE') }))
+                    .filter((x) => x.gid);
             }
-            return { actuators, camera, door: actuators.find((a) => a.kind === 'lock' && a.target)?.target ?? '' };
+            return { actuators, camera, door: actuators.find((a) => a.kind === 'lock' && a.target)?.target ?? '', panels };
         }
         finally {
             db.close();

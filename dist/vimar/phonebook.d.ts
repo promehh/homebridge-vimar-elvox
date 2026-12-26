@@ -6,12 +6,19 @@ export interface Actuator {
     target: string;
     kind: ActuatorKind;
 }
+export interface Panel {
+    gid: string;
+    name: string;
+    type: string;
+}
 export interface Phonebook {
     actuators: Actuator[];
     /** Panel to call for the picture. */
     camera: string;
     /** Panel that opens the door. */
     door: string;
+    /** Every outdoor panel in the phonebook. */
+    panels: Panel[];
 }
 export declare function validCommand(s: string): boolean;
 export declare function validTarget(s: string): boolean;

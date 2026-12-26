@@ -292,7 +292,7 @@ export class Plant extends EventEmitter {
         }
     }
     async fetchPhonebook(token, version, apartment) {
-        if (this.fetching || this.store.state.phonebook?.version === version) {
+        if (this.fetching || (this.store.state.phonebook?.version === version && this.store.state.phonebook.panels)) {
             return;
         }
         this.fetching = true;
@@ -301,7 +301,11 @@ export class Plant extends EventEmitter {
             const book = await parsePhonebook(await downloadPhonebook(domain, proxy, token, version), apartment);
             this.store.state.phonebook = { ...book, version };
             this.store.save();
-            this.log.info(`rubrica dell’impianto letta: ${book.actuators.length} attuatori`);
+            this.log.info(`rubrica dell’impianto letta: ${book.actuators.length} attuatori, ${book.panels.length} targhe`);
+            for (const a of book.actuators)
+                this.log.debug(`attuatore rubrica: ${a.name} comando=${a.command} target=${a.target || '-'} tipo=${a.kind}`);
+            for (const x of book.panels)
+                this.log.debug(`targa rubrica: ${x.name || '-'} gid=${x.gid} tipo=${x.type}`);
             this.emit('phonebook');
         }
         catch (e) {

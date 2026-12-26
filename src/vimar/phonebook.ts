@@ -22,12 +22,20 @@ export interface Actuator {
   kind: ActuatorKind;
 }
 
+export interface Panel {
+  gid: string;
+  name: string;
+  type: string;
+}
+
 export interface Phonebook {
   actuators: Actuator[];
   /** Panel to call for the picture. */
   camera: string;
   /** Panel that opens the door. */
   door: string;
+  /** Every outdoor panel in the phonebook. */
+  panels: Panel[];
 }
 
 const COMMAND = /^[\x20-\x7e]{1,64}$/;
@@ -135,13 +143,18 @@ export async function parsePhonebook(file: Buffer, apartment: string): Promise<P
       })).filter((a) => validCommand(a.command));
 
       let camera = '';
+      let panels: Panel[] = [];
       if (tables.has('PHONEBOOK')) {
         const book = all('SELECT * FROM PHONEBOOK ORDER BY ID');
         camera = gid(field(book.find((r) => field(r, 'GID') === apartment) ?? {}, 'AUTO'))
           || book.filter((r) => ['PE', 'PE_EXT'].includes(field(r, 'TYPE').toUpperCase())).map((r) => gid(field(r, 'GID'))).find(Boolean)
           || '';
+        panels = book
+          .filter((r) => ['PE', 'PE_EXT'].includes(field(r, 'TYPE').toUpperCase()))
+          .map((r) => ({ gid: gid(field(r, 'GID')), name: field(r, 'NAME'), type: field(r, 'TYPE') }))
+          .filter((x) => x.gid);
       }
-      return { actuators, camera, door: actuators.find((a) => a.kind === 'lock' && a.target)?.target ?? '' };
+      return { actuators, camera, door: actuators.find((a) => a.kind === 'lock' && a.target)?.target ?? '', panels };
     } finally {
       db.close();
     }
