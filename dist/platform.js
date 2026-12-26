@@ -132,14 +132,22 @@ export class VimarElvoxPlatform {
         const door = plant.door;
         const id = (a) => `${a.target || door.target}:${a.command}`;
         const wanted = new Map();
+        const overrides = new Map();
         for (const a of c.actuators) {
-            wanted.set(id(a), a);
+            if (a.command) {
+                wanted.set(id(a), a);
+            }
+            else {
+                // Name-only entry: corrects a phonebook actuator, e.g. its onSeconds.
+                overrides.set(a.name.toLowerCase(), a);
+            }
         }
         for (const a of c.importPhonebook ? plant.actuators : []) {
             // The main door is already the lock of the doorbell.
             const main = c.lock && id(a) === `${door.target}:${door.command}`;
             if (!main && !wanted.has(id(a)) && !c.hiddenActuators.includes(a.name.toLowerCase())) {
-                wanted.set(id(a), a);
+                const o = overrides.get(a.name.toLowerCase());
+                wanted.set(id(a), o ? { ...a, kind: o.kind, onSeconds: o.onSeconds } : a);
             }
         }
         const keep = new Set();

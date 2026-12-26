@@ -25,7 +25,7 @@ export function readPlants(config, warn) {
             const out = {
                 name: text(a?.name), command: text(a?.command), target: text(a?.target), kind: a?.type === 'switch' ? 'switch' : 'lock', onSeconds: num(a?.onSeconds, 1, 1, 3600),
             };
-            if (!out.name || !validCommand(out.command) || (out.target && !validTarget(out.target))) {
+            if (!out.name || (out.command && !validCommand(out.command)) || (out.target && !validTarget(out.target))) {
                 warn(`${name}: attuatore "${out.name || '?'}" incompleto o non valido, lo ignoro`);
                 return [];
             }
