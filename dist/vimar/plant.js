@@ -135,6 +135,16 @@ export class Plant extends EventEmitter {
     async openView(id, panel = '') {
         clearTimeout(this.grace);
         this.views.add(id);
+        const wanted = panel || this.panels[0]?.gid || '';
+        // A call with the other panel must end before this one can be called:
+        // the plant has a single SIP line, so wait for it instead of reusing it.
+        if ((this.sip.currentRing || this.sip.currentCall) && wanted && this.currentPanel && this.currentPanel !== wanted) {
+            await this.sip.hangup();
+            const until = Date.now() + 8000;
+            while ((this.sip.currentRing || this.sip.currentCall) && Date.now() < until) {
+                await new Promise((r) => setTimeout(r, 250));
+            }
+        }
         if (this.sip.currentRing) {
             if (this.o.answerOnView) {
                 await this.answer();
