@@ -6,6 +6,8 @@ export interface ActuatorConfig {
     command: string;
     target: string;
     kind: ActuatorKind;
+    /** How long a switch stays on in HomeKit, to mirror a timed load such as stair lights. */
+    onSeconds?: number;
 }
 export interface PlantConfig {
     name: string;

@@ -44,7 +44,7 @@ export function setupLock(api, service, relockSeconds, open, log) {
     });
 }
 /** A button: on, then off by itself. */
-export function setupButton(api, service, press, log) {
+export function setupButton(api, service, press, log, onSeconds = 1) {
     const { Characteristic, HapStatusError, HAPStatus } = api.hap;
     const on = service.getCharacteristic(Characteristic.On);
     on.updateValue(false);
@@ -52,7 +52,7 @@ export function setupButton(api, service, press, log) {
         if (!v) {
             return;
         }
-        setTimeout(() => on.updateValue(false), 1000);
+        setTimeout(() => on.updateValue(false), Math.max(1, onSeconds) * 1000);
         try {
             await press();
         }

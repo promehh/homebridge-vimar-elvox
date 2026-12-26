@@ -101,7 +101,7 @@ Il campanello è un accessorio **separato** dal bridge: in Casa scegli **+ → A
 | `pairingQr` / `pairingQrImage` | | Testo del QR, oppure percorso di una sua foto |
 | `doorName`, `lock`, `relockSeconds` | `Porta`, `true`, `5` | Serratura nel campanello |
 | `importPhonebook` | `true` | Rileva porta, targa e attuatori dalla rubrica dell'impianto |
-| `actuators` | | Attuatori aggiuntivi: `name`, `command`, `target`, `type` (`lock` o `switch`) |
+| `actuators` | | Attuatori aggiuntivi o correzioni di quelli rilevati: `name`, `command`, `target`, `type` (`lock` o `switch`), `onSeconds` (per i pulsanti, quanto lo switch resta acceso in Casa: es. `60` per luci scale con timer di un minuto) |
 | `hiddenActuators` | | Nomi degli attuatori rilevati da nascondere |
 | `answerOnView` | `false` | Risponde appena apri il video durante uno squillo |
 | `openCurrent` | `false` | Durante uno squillo apre l'ingresso che chiama (`OPEN_CURRENT`), per i condomini con più targhe |

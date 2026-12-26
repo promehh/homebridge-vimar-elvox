@@ -165,7 +165,7 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       if (a.kind === 'lock') {
         setupLock(this.api, service, c.relockSeconds, run, log);
       } else {
-        setupButton(this.api, service, run, log);
+        setupButton(this.api, service, run, log, a.onSeconds);
       }
       this.publish(accessory);
       log.info(`attuatore: ${a.name}`);

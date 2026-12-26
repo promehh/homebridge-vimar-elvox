@@ -55,6 +55,10 @@
                       { "title": "Serratura (porta, cancello)", "enum": ["lock"] },
                       { "title": "Pulsante (luce, altro)", "enum": ["switch"] }
                     ]
+                  },
+                  "onSeconds": {
+                    "type": "integer", "title": "Resta acceso (secondi)", "default": 1, "minimum": 1, "maximum": 3600,
+                    "description": "Solo per i pulsanti: per quanto lo switch resta acceso in Casa, per seguire un timer reale (es. 60 per le luci scale)."
                   }
                 }
               }
@@ -122,7 +126,7 @@
             {
               "key": "plants[].actuators", "type": "array", "buttonText": "Aggiungi attuatore",
               "items": [
-                "plants[].actuators[].name", "plants[].actuators[].command", "plants[].actuators[].target", "plants[].actuators[].type"
+                "plants[].actuators[].name", "plants[].actuators[].command", "plants[].actuators[].target", "plants[].actuators[].type", "plants[].actuators[].onSeconds"
               ]
             },
             "plants[].hiddenActuators"

@@ -7,6 +7,8 @@ export interface ActuatorConfig {
   command: string;
   target: string;
   kind: ActuatorKind;
+  /** How long a switch stays on in HomeKit, to mirror a timed load such as stair lights. */
+  onSeconds?: number;
 }
 
 export interface PlantConfig {
@@ -58,7 +60,7 @@ export function readPlants(config: PlatformConfig, warn: (m: string) => void): P
     }
     const actuators = (Array.isArray(p.actuators) ? (p.actuators as Raw[]) : []).flatMap((a): ActuatorConfig[] => {
       const out: ActuatorConfig = {
-        name: text(a?.name), command: text(a?.command), target: text(a?.target), kind: a?.type === 'switch' ? 'switch' : 'lock',
+        name: text(a?.name), command: text(a?.command), target: text(a?.target), kind: a?.type === 'switch' ? 'switch' : 'lock', onSeconds: num(a?.onSeconds, 1, 1, 3600),
       };
       if (!out.name || !validCommand(out.command) || (out.target && !validTarget(out.target))) {
         warn(`${name}: attuatore "${out.name || '?'}" incompleto o non valido, lo ignoro`);
