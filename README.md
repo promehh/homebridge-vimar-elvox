@@ -33,16 +33,16 @@ per gli altri appartamenti; per questo la vista si chiude da sola dopo 2 minuti 
 Nella Homebridge UI apri il menu **⋮ → Terminale** (oppure usa `sudo hb-shell` in SSH) e incolla:
 
 ```bash
-npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.0.0.tar.gz
+npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
 ```
 
 Poi riavvia Homebridge. Se Homebridge è installato con `npm install -g`, il comando è:
 
 ```bash
-sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.0.0.tar.gz
+sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
 ```
 
-Il plugin non è su npm, quindi la UI non segnala gli aggiornamenti: per aggiornare ripeti il comando con la versione nuova.
+Il plugin non è su npm, quindi la UI non segnala gli aggiornamenti: per aggiornare ripeti lo stesso comando.
 
 ## Configurazione
 
