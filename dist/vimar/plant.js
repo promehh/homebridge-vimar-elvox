@@ -162,9 +162,9 @@ export class Plant extends EventEmitter {
     }
     async dial(panel = '') {
         const saved = this.store.state;
-        const chosen = panel || this.o.cameraTarget || saved.phonebook?.camera || '';
+        const chosen = panel || this.o.cameraTarget || saved.phonebook?.panels?.[0]?.gid || saved.phonebook?.camera || '';
         const first = chosen || DEFAULT_CAMERA_TARGET;
-        this.log.info('chiamo la targa');
+        this.log.info(`chiamo la targa ${first}`);
         const call = (t) => this.sip.dial(t, (m) => this.adopt(m, t, false));
         try {
             await call(first);
