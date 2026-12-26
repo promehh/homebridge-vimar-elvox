@@ -33,13 +33,13 @@ per gli altri appartamenti; per questo la vista si chiude da sola dopo 2 minuti 
 Nella Homebridge UI apri il menu **⋮ → Terminale** (oppure usa `sudo hb-shell` in SSH) e incolla:
 
 ```bash
-npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/releases/download/v1.0.0/homebridge-vimar-elvox-1.0.0.tgz
+npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.0.0.tar.gz
 ```
 
 Poi riavvia Homebridge. Se Homebridge è installato con `npm install -g`, il comando è:
 
 ```bash
-sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/releases/download/v1.0.0/homebridge-vimar-elvox-1.0.0.tgz
+sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.0.0.tar.gz
 ```
 
 Il plugin non è su npm, quindi la UI non segnala gli aggiornamenti: per aggiornare ripeti il comando con la versione nuova.
@@ -144,7 +144,8 @@ npm test
 node test/smoke.ts
 ```
 
-I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e la targa; `test/smoke.ts` avvia Homebridge vero.
+`dist/` è nel repository perché il plugin si installa direttamente da GitHub: dopo ogni modifica esegui `npm run build` e includila nel
+commit (la CI lo controlla). I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e la targa; `test/smoke.ts` avvia Homebridge vero.
 
 ## Riconoscimenti
 

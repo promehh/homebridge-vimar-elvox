@@ -1,0 +1,31 @@
+/** Reading the user's configuration: everything is checked here, one bad plant does not stop the others. */
+import type { PlatformConfig } from 'homebridge';
+import { type ActuatorKind } from './vimar/phonebook.js';
+export interface ActuatorConfig {
+    name: string;
+    command: string;
+    target: string;
+    kind: ActuatorKind;
+}
+export interface PlantConfig {
+    name: string;
+    pairingQr: string;
+    pairingQrImage: string;
+    doorName: string;
+    lock: boolean;
+    relockSeconds: number;
+    cameraTarget: string;
+    doorTarget: string;
+    doorCommand: string;
+    statusTarget: string;
+    openCurrent: boolean;
+    answerOnView: boolean;
+    importPhonebook: boolean;
+    bridged: boolean;
+    highQuality: boolean;
+    maxViewSeconds: number;
+    maxCallSeconds: number;
+    hiddenActuators: string[];
+    actuators: ActuatorConfig[];
+}
+export declare function readPlants(config: PlatformConfig, warn: (m: string) => void): PlantConfig[];

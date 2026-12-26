@@ -1,0 +1,171 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { readPlants } from './config.js';
+import { Doorbell, setInfo, setupButton, setupLock } from './homekit/accessories.js';
+import { findFfmpeg } from './homekit/ffmpeg.js';
+import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
+import { Plant } from './vimar/plant.js';
+import { credentialsFromQr, readQrImage } from './vimar/qr.js';
+import { Redactor, SafeLog, errText } from './vimar/redact.js';
+export class VimarElvoxPlatform {
+    config;
+    api;
+    log;
+    cached = new Map();
+    plants = [];
+    doorbells = [];
+    /** Accessories in use now: the other cached ones are leftovers of an old configuration. */
+    used = new Set();
+    constructor(log, config, api) {
+        this.config = config;
+        this.api = api;
+        const redactor = new Redactor();
+        this.log = new SafeLog({
+            info: (m) => log.info(m), warn: (m) => log.warn(m), error: (m) => log.error(m), debug: (m) => log.debug(m),
+        }, redactor, '', config.debug === true);
+        for (const p of Array.isArray(config.plants) ? config.plants : []) {
+            redactor.add(typeof p?.pairingQr === 'string' ? p.pairingQr.trim() : undefined);
+        }
+        api.on('didFinishLaunching', () => {
+            this.launch().catch((e) => this.log.error(`avvio non riuscito: ${errText(e)}`));
+        });
+        api.on('shutdown', () => {
+            this.doorbells.forEach((d) => d.stop());
+            this.plants.forEach((p) => void p.stop());
+        });
+    }
+    configureAccessory(accessory) {
+        this.cached.set(accessory.UUID, accessory);
+    }
+    async launch() {
+        const configs = readPlants(this.config, (m) => this.log.warn(m));
+        if (!configs.length) {
+            this.log.warn('nessun impianto configurato: aggiungi il QR di abbinamento dell’app VIEW nelle impostazioni del plugin');
+        }
+        const text = (v) => (typeof v === 'string' ? v.trim() : '');
+        const ffmpeg = configs.length ? await findFfmpeg(text(this.config.ffmpegPath), this.log) : undefined;
+        if (configs.length && !ffmpeg) {
+            this.log.error('ffmpeg non trovato: campanello e aperture funzionano, il video no');
+        }
+        let failed = false;
+        const accounts = new Set();
+        for (const c of configs) {
+            const log = this.log.child(c.name);
+            try {
+                const credentials = this.credentials(c);
+                const account = createHash('sha256').update(`${credentials.user}@${credentials.domain}`).digest('hex').slice(0, 12);
+                if (accounts.has(account)) {
+                    log.error('stesso QR di un altro impianto già configurato: lo ignoro');
+                    continue;
+                }
+                accounts.add(account);
+                this.addPlant(c, credentials, account, ffmpeg, log);
+            }
+            catch (e) {
+                failed = true;
+                log.error(`impianto non avviato: ${errText(e)}`);
+            }
+        }
+        if (!failed) {
+            // With a plant that did not start, its accessories stay: rooms and automations are not lost.
+            this.remove((a) => !this.used.has(a.UUID) && !accounts.has(a.context.account));
+        }
+    }
+    credentials(c) {
+        if (c.pairingQr) {
+            return credentialsFromQr(c.pairingQr);
+        }
+        if (c.pairingQrImage) {
+            return credentialsFromQr(readQrImage(c.pairingQrImage));
+        }
+        throw new Error('manca il QR di abbinamento');
+    }
+    addPlant(c, credentials, account, ffmpeg, log) {
+        const { hap } = this.api;
+        const device = typeof this.config.deviceName === 'string' ? this.config.deviceName.replace(/[^\x20-\x7e]/g, '').trim() : '';
+        const plant = new Plant({
+            ...c, credentials, deviceName: device || 'Homebridge', videoKbps: c.highQuality ? 2048 : 256,
+            storageDir: join(this.api.user.storagePath(), 'vimar-elvox'),
+        }, log);
+        this.plants.push(plant);
+        const uuid = hap.uuid.generate(`${PLUGIN_NAME}:doorbell:${account}`);
+        const old = this.cached.get(uuid);
+        const accessory = (c.bridged && old) || new this.api.platformAccessory(c.name, uuid, hap.Categories.VIDEO_DOORBELL);
+        accessory.context.account = account;
+        setInfo(this.api, accessory, credentials.productCode ? `Tab ${credentials.productCode}` : 'Videocitofono Due Fili Plus', account);
+        this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg, c, log));
+        if (c.bridged) {
+            this.publish(accessory);
+        }
+        else {
+            this.remove((a) => a.UUID === uuid);
+            this.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
+        }
+        const sync = () => this.syncActuators(c, plant, account, log);
+        sync();
+        plant.on('phonebook', sync);
+        plant.start();
+    }
+    publish(accessory) {
+        this.used.add(accessory.UUID);
+        if (this.cached.has(accessory.UUID)) {
+            this.api.updatePlatformAccessories([accessory]);
+        }
+        else {
+            this.cached.set(accessory.UUID, accessory);
+            this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+        }
+    }
+    remove(which) {
+        const gone = [...this.cached.values()].filter(which);
+        if (gone.length) {
+            gone.forEach((a) => {
+                this.cached.delete(a.UUID);
+                this.used.delete(a.UUID);
+            });
+            this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, gone);
+        }
+    }
+    /** Actuators of the configuration, then those of the phonebook that are not already there. */
+    syncActuators(c, plant, account, log) {
+        const { hap } = this.api;
+        const door = plant.door;
+        const id = (a) => `${a.target || door.target}:${a.command}`;
+        const wanted = new Map();
+        for (const a of c.actuators) {
+            wanted.set(id(a), a);
+        }
+        for (const a of c.importPhonebook ? plant.actuators : []) {
+            // The main door is already the lock of the doorbell.
+            const main = c.lock && id(a) === `${door.target}:${door.command}`;
+            if (!main && !wanted.has(id(a)) && !c.hiddenActuators.includes(a.name.toLowerCase())) {
+                wanted.set(id(a), a);
+            }
+        }
+        const keep = new Set();
+        for (const [key, a] of wanted) {
+            const uuid = hap.uuid.generate(`${PLUGIN_NAME}:actuator:${account}:${a.kind}:${key}`);
+            keep.add(uuid);
+            if (this.used.has(uuid)) {
+                continue;
+            }
+            const accessory = this.cached.get(uuid)
+                ?? new this.api.platformAccessory(a.name, uuid, a.kind === 'lock' ? hap.Categories.DOOR_LOCK : hap.Categories.SWITCH);
+            accessory.context.account = account;
+            accessory.context.actuator = true;
+            setInfo(this.api, accessory, 'Attuatore', uuid.slice(0, 12));
+            const run = () => plant.command(a.command, a.target);
+            const type = a.kind === 'lock' ? hap.Service.LockMechanism : hap.Service.Switch;
+            const service = accessory.getService(type) ?? accessory.addService(type, a.name);
+            if (a.kind === 'lock') {
+                setupLock(this.api, service, c.relockSeconds, run, log);
+            }
+            else {
+                setupButton(this.api, service, run, log);
+            }
+            this.publish(accessory);
+            log.info(`attuatore: ${a.name}`);
+        }
+        this.remove((a) => a.context.account === account && a.context.actuator === true && !keep.has(a.UUID));
+    }
+}

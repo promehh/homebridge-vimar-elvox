@@ -1,0 +1,20 @@
+import type { API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig } from 'homebridge';
+export declare class VimarElvoxPlatform implements DynamicPlatformPlugin {
+    private readonly config;
+    private readonly api;
+    private readonly log;
+    private readonly cached;
+    private readonly plants;
+    private readonly doorbells;
+    /** Accessories in use now: the other cached ones are leftovers of an old configuration. */
+    private readonly used;
+    constructor(log: Logging, config: PlatformConfig, api: API);
+    configureAccessory(accessory: PlatformAccessory): void;
+    private launch;
+    private credentials;
+    private addPlant;
+    private publish;
+    private remove;
+    /** Actuators of the configuration, then those of the phonebook that are not already there. */
+    private syncActuators;
+}
