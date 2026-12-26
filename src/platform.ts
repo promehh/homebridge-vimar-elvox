@@ -147,9 +147,9 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       }
     }
     for (const a of c.importPhonebook ? plant.actuators : []) {
-      // The main door is already the lock of the doorbell.
-      const main = c.lock && id(a) === `${door.target}:${door.command}`;
-      if (!main && !wanted.has(id(a)) && !c.hiddenActuators.includes(a.name.toLowerCase())) {
+      // Every phonebook actuator is exposed, including the main door: it is
+      // also the lock of the doorbell, but users expect it as its own lock.
+      if (!wanted.has(id(a)) && !c.hiddenActuators.includes(a.name.toLowerCase())) {
         const o = overrides.get(a.name.toLowerCase());
         wanted.set(id(a), o ? { ...a, kind: o.kind, onSeconds: o.onSeconds } : a);
       }
