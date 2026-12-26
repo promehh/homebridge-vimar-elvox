@@ -146,7 +146,7 @@ export class VimarElvoxPlatform {
             accessory.context.panel = panel.gid;
             setInfo(this.api, accessory, 'Videocitofono Due Fili Plus', panel.gid);
             const door = plant.actuators.find((a) => a.kind === 'lock' && a.target === panel.gid);
-            this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg, { doorName: door?.name || 'Porta', lock: c.lock, relockSeconds: c.relockSeconds, panel: panel.gid }, log));
+            this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg, { doorName: door?.name || 'Porta', lock: false, relockSeconds: c.relockSeconds, panel: panel.gid }, log));
             this.publish(accessory);
             log.info(`targa aggiuntiva: ${name}`);
         }
