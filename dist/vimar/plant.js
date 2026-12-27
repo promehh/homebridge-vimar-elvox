@@ -8,7 +8,7 @@ import { Store } from './store.js';
 /** After another device answered, a view must not call a panel that is busy with it. */
 const ELSEWHERE_SETTLE = 15_000;
 /** Home closes and reopens a stream when it goes full screen. */
-const VIEW_GRACE = 2000;
+const VIEW_GRACE = 5000;
 export class Plant extends EventEmitter {
     o;
     log;
