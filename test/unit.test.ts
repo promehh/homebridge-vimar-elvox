@@ -184,14 +184,17 @@ test('config: defaults and bad values', () => {
   const warned: string[] = [];
   const [p] = readPlants({ platform: 'x', plants: [{ name: 'Condominio', cameraTarget: '55x', maxViewSeconds: 9999,
     actuators: [{ name: 'Cancello', command: 'OPEN_1', target: 55002 }, { name: 'rotto', command: 'a\r\nb' }] }] }, (m) => warned.push(m));
-  assert.deepEqual([p.cameraTarget, p.maxViewSeconds, p.lock, p.bridged, p.importPhonebook], ['', 300, true, false, true]);
-  assert.deepEqual(p.actuators, [{ name: 'Cancello', command: 'OPEN_1', target: '55002', kind: 'lock' }]);
+  assert.deepEqual([p.cameraTarget, p.maxViewSeconds, p.lock, p.bridged, p.importPhonebook, p.resumeView], ['', 300, true, false, true, true]);
+  assert.deepEqual(p.actuators, [{ name: 'Cancello', command: 'OPEN_1', target: '55002', kind: 'lock', onSeconds: 1 }]);
   assert.equal(warned.length, 2);
   assert.deepEqual(readPlants({ platform: 'x' }, () => undefined), []);
 });
 
 test('versions agree', () => {
-  const pkg = createRequire(import.meta.url)('../package.json') as { version: string };
+  const require = createRequire(import.meta.url);
+  const pkg = require('../package.json') as { version: string };
+  assert.equal((require('../package-lock.json') as { version: string }).version, pkg.version);
+  assert.ok(readFileSync('CHANGELOG.md', 'utf8').includes(`## ${pkg.version}`));
   assert.ok(readFileSync('dist/homekit/accessories.js', 'utf8').includes(`'${pkg.version}'`));
   assert.ok(JSON.parse(readFileSync('config.schema.json', 'utf8')));
 });

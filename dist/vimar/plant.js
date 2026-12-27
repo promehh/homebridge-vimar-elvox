@@ -1,25 +1,18 @@
-/** One plant: the SIP client plus the rules on when to call, answer, hang up and open. */
+/** One plant: the SIP client, its line, the phonebook and the commands. */
 import { EventEmitter } from 'node:events';
 import { DEFAULT_CAMERA_TARGET, DEFAULT_DOOR_COMMAND, DEFAULT_DOOR_TARGET, DEFAULT_STATUS_TARGETS, OPEN_CURRENT_COMMAND, OPEN_CURRENT_TARGET, } from '../settings.js';
+import { Line } from './line.js';
 import { downloadPhonebook, parseInitStatus, parsePhonebook } from './phonebook.js';
-import { errText } from './redact.js';
-import { CallError, SipClient } from './sipClient.js';
+import { errText, tracer } from './redact.js';
+import { SipClient } from './sipClient.js';
 import { Store } from './store.js';
-/** After another device answered, a view must not call a panel that is busy with it. */
-const ELSEWHERE_SETTLE = 15_000;
-/** Home closes and reopens a stream when it goes full screen. */
-const VIEW_GRACE = 5000;
 export class Plant extends EventEmitter {
     o;
     log;
     sip;
     store;
-    views = new Set();
-    dialing;
-    elsewhereAt = 0;
-    limit;
-    grace;
-    voiceHeard = false;
+    line;
+    trace;
     statusTimer;
     statusAsked = false;
     statusSeen;
@@ -43,24 +36,16 @@ export class Plant extends EventEmitter {
                 this.statusTimer = setTimeout(() => void this.askStatus(), 3000);
             }
         });
-        this.sip.on('ring', (r) => this.onRing(r));
-        this.sip.on('ringEnded', (_r, why) => this.onRingEnded(why));
-        this.sip.on('callStarted', (call) => {
-            this.voiceHeard = false;
-            this.armLimit(call.incoming ? o.maxCallSeconds : Math.min(o.maxViewSeconds, o.maxCallSeconds), call.startedAt);
-            this.log.info(call.incoming ? 'risposto allo squillo' : 'collegato alla targa');
-            if (!this.views.size) {
-                this.scheduleHangup();
-            }
-        });
-        this.sip.on('callEnded', (_c, why) => {
-            clearTimeout(this.limit);
-            if (why === 'elsewhere') {
-                this.elsewhereAt = Date.now();
-            }
-            this.log.info(why === 'remote' ? 'chiamata chiusa dalla targa' : 'chiamata terminata');
-            this.emit('mediaEnded');
-        });
+        this.trace = tracer(log);
+        this.line = new Line(this.sip, o, {
+            target: (door) => this.targetOf(door),
+            // Only the main doorbell guesses its panel: the others have the one of the phonebook.
+            fallback: (target) => (o.cameraTarget || this.panels.slice(1).some((x) => x.gid === target) ? '' : this.store.state.lastPanel ?? ''),
+            doorOf: (panel) => this.doorOf(panel),
+            prepare: (m, panel, incoming) => this.prepare(m, panel, incoming),
+        }, log, this.trace);
+        this.line.on('ring', (panel) => this.onRing(panel));
+        this.line.on('media', (m, door) => this.emit('media', m, door));
         this.sip.on('plantMessage', (body) => {
             for (const line of body.split(/\r?\n/)) {
                 this.onPlantLine(line.trim());
@@ -72,44 +57,36 @@ export class Plant extends EventEmitter {
     }
     async stop() {
         clearTimeout(this.statusTimer);
-        clearTimeout(this.grace);
-        clearTimeout(this.limit);
+        this.line.stop();
         await this.sip.stop();
     }
-    mediaPanel = '';
     get media() {
-        return this.sip.currentCall?.media ?? this.sip.currentRing?.media;
-    }
-    /** Panel the current media belongs to, '' when none. */
-    get currentPanel() {
-        return this.media ? this.mediaPanel : '';
+        return this.line.media;
     }
     get ringing() {
         return !!this.sip.currentRing;
     }
-    // ─── ring ───────────────────────────────────────────────────────────
-    onRing(r) {
-        this.log.info(`squillo${r.hasVideo ? ' con anteprima video' : ''}`);
-        if (r.media) {
-            this.adopt(r.media, r.caller, true);
-        }
-        if (r.hasVideo && /^\d{1,10}$/.test(r.caller) && this.store.state.lastPanel !== r.caller) {
-            this.store.state.lastPanel = r.caller;
+    // ─── panels ─────────────────────────────────────────────────────────
+    /**
+     * Doorbell a panel belongs to: '' = the main one, which also takes the panels
+     * nobody knows, otherwise the id of the extra panel.
+     */
+    doorOf(panel) {
+        return this.panels.slice(1).some((x) => x.gid === panel) ? panel : '';
+    }
+    targetOf(door) {
+        const book = this.store.state.phonebook;
+        return door || this.o.cameraTarget || book?.panels?.[0]?.gid || book?.camera || DEFAULT_CAMERA_TARGET;
+    }
+    onRing(panel) {
+        const hasVideo = this.sip.currentRing?.hasVideo;
+        if (hasVideo && /^\d{1,10}$/.test(panel) && this.store.state.lastPanel !== panel) {
+            this.store.state.lastPanel = panel;
             this.store.save();
         }
-        this.emit('ring', r.caller);
-        if (this.o.answerOnView && this.views.size) {
-            void this.answer();
-        }
+        this.emit('ring', panel);
     }
-    onRingEnded(why) {
-        if (why === 'elsewhere') {
-            this.elsewhereAt = Date.now();
-        }
-        this.log.info(why === 'elsewhere' ? 'squillo: ha risposto un altro dispositivo' : 'squillo terminato');
-        this.emit('mediaEnded');
-    }
-    adopt(m, panel, incoming) {
+    prepare(m, panel, incoming) {
         // The two directions have different resolutions, hence different parameter sets.
         const key = `${panel}:${incoming ? 'in' : 'out'}`;
         const known = this.store.state.parameterSets?.[key];
@@ -124,106 +101,6 @@ export class Plant extends EventEmitter {
                 this.store.save();
             }
         });
-        this.mediaPanel = panel;
-        this.emit('media', m, panel);
-    }
-    // ─── views ──────────────────────────────────────────────────────────
-    /**
-     * Someone opened the camera. During a ring they see the preview, otherwise the
-     * panel is called. Resolves when there is media to show; `id` closes the view.
-     */
-    async openView(id, panel = '') {
-        clearTimeout(this.grace);
-        this.views.add(id);
-        const wanted = panel || this.panels[0]?.gid || '';
-        // A call with the other panel must end before this one can be called:
-        // the plant has a single SIP line, so wait for it instead of reusing it.
-        if ((this.sip.currentRing || this.sip.currentCall) && wanted && this.currentPanel && this.currentPanel !== wanted) {
-            await this.sip.hangup();
-            const until = Date.now() + 8000;
-            while ((this.sip.currentRing || this.sip.currentCall) && Date.now() < until) {
-                await new Promise((r) => setTimeout(r, 250));
-            }
-        }
-        if (this.sip.currentRing) {
-            if (this.o.answerOnView) {
-                await this.answer();
-            }
-            return;
-        }
-        if (this.sip.currentCall) {
-            return;
-        }
-        if (Date.now() - this.elsewhereAt < ELSEWHERE_SETTLE) {
-            throw new CallError('un altro dispositivo è in conversazione con la targa');
-        }
-        this.dialing ??= this.dial(panel).finally(() => {
-            this.dialing = undefined;
-        });
-        await this.dialing;
-    }
-    closeView(id) {
-        if (this.views.delete(id) && !this.views.size) {
-            this.scheduleHangup();
-        }
-    }
-    scheduleHangup() {
-        clearTimeout(this.grace);
-        this.grace = setTimeout(() => {
-            // A ring that was only looked at keeps ringing.
-            if (!this.views.size && (this.sip.currentCall || this.dialing)) {
-                void this.sip.hangup();
-            }
-        }, VIEW_GRACE);
-    }
-    async dial(panel = '') {
-        const saved = this.store.state;
-        const chosen = panel || this.o.cameraTarget || saved.phonebook?.panels?.[0]?.gid || saved.phonebook?.camera || '';
-        const first = chosen || DEFAULT_CAMERA_TARGET;
-        this.log.info(`chiamo la targa ${first}`);
-        const call = (t) => this.sip.dial(t, (m) => this.adopt(m, t, false));
-        try {
-            await call(first);
-        }
-        catch (e) {
-            const last = saved.lastPanel;
-            if (e instanceof CallError && (e.code === 404 || e.code === 604) && !this.o.cameraTarget && last && last !== first) {
-                this.log.info('targa predefinita inesistente: chiamo l’ultima che ha suonato');
-                await call(last);
-                return;
-            }
-            throw e;
-        }
-    }
-    armLimit(seconds, startedAt) {
-        clearTimeout(this.limit);
-        this.limit = setTimeout(() => {
-            this.log.info('durata massima raggiunta: chiudo la chiamata');
-            void this.sip.hangup();
-        }, Math.max(0, startedAt + seconds * 1000 - Date.now()));
-    }
-    /** Voice from the phone, PCMU. */
-    sendVoice(ulaw) {
-        this.sip.currentCall?.media.sendAudio(ulaw);
-    }
-    /** The person started talking: it answers a ring, and a view becomes a conversation. */
-    talk() {
-        const call = this.sip.currentCall;
-        if (this.sip.currentRing) {
-            void this.answer();
-        }
-        else if (call && !call.incoming && !this.voiceHeard) {
-            this.voiceHeard = true;
-            this.armLimit(this.o.maxCallSeconds, call.startedAt);
-        }
-    }
-    async answer() {
-        try {
-            await this.sip.answer();
-        }
-        catch (e) {
-            this.log.warn(`risposta allo squillo non riuscita: ${errText(e)}`);
-        }
     }
     // ─── commands ───────────────────────────────────────────────────────
     get actuators() {
@@ -311,8 +188,9 @@ export class Plant extends EventEmitter {
             clearTimeout(this.statusTimer);
             this.statusTimer = setTimeout(() => void this.askStatus(), 10_000);
         }
-        else if (kind === 'C' && /;ANSWERED$/i.test(line) && !this.sip.currentCall?.incoming) {
-            this.elsewhereAt = Date.now();
+        else if (kind === 'C' && /;ANSWERED$/i.test(line) && (!this.sip.busy || this.ringing)) {
+            // While a call of ours is up the plant announces that one too: it is not another device.
+            this.line.busyElsewhere();
         }
     }
     async fetchPhonebook(token, version, apartment) {

@@ -8,6 +8,8 @@ export interface MediaEvents {
     h264: [Buffer];
     /** 20 ms of PCMU from the panel, always at an even pace (silence when nothing comes). */
     audio: [Buffer];
+    /** First video packet of the call. */
+    firstPacket: [];
     /** First decodable picture of the call. */
     picture: [];
     /** New parameter sets of this panel. */
@@ -25,6 +27,7 @@ export declare class MediaSession extends EventEmitter<MediaEvents> {
     private txQueue;
     private rxQueue;
     private readonly ssrc;
+    private sent;
     private seq;
     private ts;
     private audioPt;

@@ -18,7 +18,7 @@
           "properties": {
             "name": {
               "type": "string", "title": "Nome", "default": "Condominio", "required": true,
-              "description": "È anche il nome del campanello in Casa."
+              "description": "È anche il nome del campanello principale in Casa."
             },
             "pairingQr": {
               "type": "string", "title": "Testo del QR di abbinamento",
@@ -38,8 +38,8 @@
               "description": "Li legge dalla rubrica dell’impianto sul cloud Vimar, come l’app View."
             },
             "actuators": {
-              "type": "array", "title": "Attuatori aggiuntivi",
-              "description": "Solo per quelli che non vengono rilevati da soli.",
+              "type": "array", "title": "Attuatori aggiuntivi o corretti",
+              "description": "Con il solo nome corregge un attuatore rilevato (tipo, secondi). Con comando e ID ne aggiunge uno.",
               "items": {
                 "type": "object",
                 "properties": {
@@ -72,6 +72,10 @@
               "type": "boolean", "title": "Rispondi quando apri il video durante lo squillo", "default": false,
               "description": "Spento: vedi l’anteprima senza rispondere, e rispondi quando parli."
             },
+            "resumeView": {
+              "type": "boolean", "title": "Se la targa chiude mentre stai guardando, richiamala", "default": true,
+              "description": "Molte targhe chiudono da sole dopo circa 10 secondi. Acceso: il video riprende da solo nella stessa finestra, fino alla durata massima della vista. Spento: il video si ferma lì."
+            },
             "openCurrent": {
               "type": "boolean", "title": "Durante uno squillo apri l’ingresso che sta chiamando (OPEN_CURRENT)", "default": false,
               "description": "Per i condomini con più targhe dietro un gateway, dove l’app View apre solo durante la chiamata."
@@ -82,7 +86,7 @@
             },
             "bridged": {
               "type": "boolean", "title": "Campanello dentro il bridge", "default": false,
-              "description": "Spento (consigliato): il campanello è un accessorio separato, da aggiungere a parte in Casa."
+              "description": "Spento: il campanello principale è un accessorio separato, da aggiungere a parte in Casa. Acceso: compare nel bridge."
             },
             "cameraTarget": {
               "type": "string", "title": "ID della targa da chiamare per il video", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$"
@@ -135,7 +139,7 @@
         {
           "type": "fieldset", "title": "Opzioni avanzate", "expandable": true, "expanded": false,
           "items": [
-            "plants[].answerOnView", "plants[].openCurrent", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
+            "plants[].answerOnView", "plants[].resumeView", "plants[].openCurrent", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
             "plants[].cameraTarget", "plants[].doorTarget", "plants[].doorCommand", "plants[].statusTarget",
             "plants[].maxViewSeconds", "plants[].maxCallSeconds"
           ]

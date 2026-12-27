@@ -22,6 +22,7 @@ export interface PlantConfig {
     statusTarget: string;
     openCurrent: boolean;
     answerOnView: boolean;
+    resumeView: boolean;
     importPhonebook: boolean;
     bridged: boolean;
     highQuality: boolean;

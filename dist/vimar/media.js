@@ -43,6 +43,7 @@ export class MediaSession extends EventEmitter {
     txQueue = Buffer.alloc(0);
     rxQueue = Buffer.alloc(0);
     ssrc = randomBytes(4).readUInt32BE();
+    sent = 0;
     seq = randomBytes(2).readUInt16BE() & 0x7fff;
     ts = randomBytes(4).readUInt32BE();
     audioPt = 0;
@@ -161,7 +162,7 @@ export class MediaSession extends EventEmitter {
     }
     /** Counts only: safe for the logs. */
     stats() {
-        return `audio ${this.audio.packets} pacchetti (${this.audio.rejected} scartati), `
+        return `audio ${this.audio.packets} pacchetti (${this.audio.rejected} scartati, ${this.sent} inviati), `
             + `video ${this.video.packets} pacchetti (${this.video.rejected} scartati)`;
     }
     receive(line, data, from, out) {
@@ -183,7 +184,9 @@ export class MediaSession extends EventEmitter {
             line.rejected++;
             return;
         }
-        line.packets++;
+        if (line.packets++ === 0 && line === this.video) {
+            this.emit('firstPacket');
+        }
         if (line === this.video && this.videoPts.size && !this.videoPts.has(pt)) {
             return;
         }
@@ -281,6 +284,7 @@ export class MediaSession extends EventEmitter {
         voice.copy(rtp, 12);
         this.seq = (this.seq + 1) & 0xffff;
         this.ts = (this.ts + FRAME) >>> 0;
+        this.sent++;
         this.sendTo(line, line.tx ? line.tx.protect(rtp) : rtp);
     }
     sendTo(line, data) {

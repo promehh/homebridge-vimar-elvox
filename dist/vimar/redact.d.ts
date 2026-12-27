@@ -27,4 +27,11 @@ export declare class SafeLog implements Log {
     error(m: string): void;
     debug(m: string): void;
 }
+export type Trace = (step: string, fields?: Record<string, string | number | undefined>) => void;
+/**
+ * Diagnostic timeline, at debug level. The time is monotonic (ms since the process
+ * started), so that delays can be measured even across a clock change; the names of
+ * views (v…), calls (c…) and rings (q…) are counters and tell nothing about the plant.
+ */
+export declare function tracer(log: SafeLog): Trace;
 export declare function errText(e: unknown): string;

@@ -1,11 +1,12 @@
-/** One plant: the SIP client plus the rules on when to call, answer, hang up and open. */
+/** One plant: the SIP client, its line, the phonebook and the commands. */
 import { EventEmitter } from 'node:events';
+import { Line, type LineOptions } from './line.js';
 import type { MediaSession } from './media.js';
 import { type Actuator, type Panel } from './phonebook.js';
 import type { Credentials } from './qr.js';
-import { type SafeLog } from './redact.js';
+import { type SafeLog, type Trace } from './redact.js';
 import { SipClient } from './sipClient.js';
-export interface PlantOptions {
+export interface PlantOptions extends LineOptions {
     credentials: Credentials;
     deviceName: string;
     cameraTarget: string;
@@ -13,17 +14,14 @@ export interface PlantOptions {
     doorCommand: string;
     statusTarget: string;
     openCurrent: boolean;
-    answerOnView: boolean;
     importPhonebook: boolean;
     videoKbps: number;
-    maxViewSeconds: number;
-    maxCallSeconds: number;
     storageDir: string;
 }
 export interface PlantEvents {
+    /** Panel that rings. */
     ring: [string];
-    /** The ring preview, or the call, is over and nobody else has its media. */
-    mediaEnded: [];
+    /** New media, and the doorbell it belongs to ('' = the main one). */
     media: [MediaSession, string];
     registered: [boolean];
     phonebook: [];
@@ -33,12 +31,8 @@ export declare class Plant extends EventEmitter<PlantEvents> {
     private readonly log;
     readonly sip: SipClient;
     private readonly store;
-    private readonly views;
-    private dialing?;
-    private elsewhereAt;
-    private limit?;
-    private grace?;
-    private voiceHeard;
+    readonly line: Line;
+    readonly trace: Trace;
     private statusTimer?;
     private statusAsked;
     private statusSeen?;
@@ -46,28 +40,16 @@ export declare class Plant extends EventEmitter<PlantEvents> {
     constructor(o: PlantOptions, log: SafeLog);
     start(): void;
     stop(): Promise<void>;
-    private mediaPanel;
     get media(): MediaSession | undefined;
-    /** Panel the current media belongs to, '' when none. */
-    get currentPanel(): string;
     get ringing(): boolean;
-    private onRing;
-    private onRingEnded;
-    private adopt;
     /**
-     * Someone opened the camera. During a ring they see the preview, otherwise the
-     * panel is called. Resolves when there is media to show; `id` closes the view.
+     * Doorbell a panel belongs to: '' = the main one, which also takes the panels
+     * nobody knows, otherwise the id of the extra panel.
      */
-    openView(id: object, panel?: string): Promise<void>;
-    closeView(id: object): void;
-    private scheduleHangup;
-    private dial;
-    private armLimit;
-    /** Voice from the phone, PCMU. */
-    sendVoice(ulaw: Buffer): void;
-    /** The person started talking: it answers a ring, and a view becomes a conversation. */
-    talk(): void;
-    private answer;
+    doorOf(panel: string): string;
+    private targetOf;
+    private onRing;
+    private prepare;
     get actuators(): Actuator[];
     get panels(): Panel[];
     /** Opens the lock actuator belonging to a panel, e.g. the internal panel's door. */

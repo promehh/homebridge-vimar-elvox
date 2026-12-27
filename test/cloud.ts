@@ -41,13 +41,16 @@ export function makeCa(): { dir: string; ca: string; cert: string; key: string }
   return { dir, ca: join(dir, 'ca.pem'), cert: join(dir, 's.pem'), key: join(dir, 's.key') };
 }
 
-let clip: Buffer[][] | undefined;
+const clips = new Map<string, Buffer[][]>();
+/** Each panel has its own picture size, so that a test can tell whose video it is. */
+export const SIZES: Record<string, string> = { 55002: '352x288' };
 /** Pictures of a 320x240@15 clip with a keyframe every 3 s, as the 40517 sends: a list of NALs each. */
-export function testClip(): Buffer[][] {
-  if (clip) {
-    return clip;
+export function testClip(size = '320x240'): Buffer[][] {
+  const known = clips.get(size);
+  if (known) {
+    return known;
   }
-  const es = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=320x240:r=15', '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+  const es = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=s=${size}:r=15`, '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
     '-profile:v', 'baseline', '-g', '45', '-x264-params', 'slices=1:scenecut=0', '-b:v', '256k', '-f', 'h264', 'pipe:1'], { maxBuffer: 1 << 26 });
   const nals: Buffer[] = [];
   let start = -1;
@@ -74,7 +77,7 @@ export function testClip(): Buffer[][] {
       cur = [];
     }
   }
-  clip = out;
+  clips.set(size, out);
   return out;
 }
 
@@ -88,9 +91,16 @@ export interface CloudOptions {
   /** Status of the answer to a MESSAGE. */
   messageCode?: number;
   port?: number;
+  /** The panel rings (180) and answers only at `accept()`. */
+  hold?: boolean;
+  /** Milliseconds before the 200 to a BYE. */
+  byeDelay?: number;
 }
 
 interface PanelCall {
+  panel: string;
+  ring: boolean;
+  peer?: Sdp;
   callId: string;
   from: string;
   to: string;
@@ -107,7 +117,15 @@ interface PanelCall {
 export class FakeCloud {
   readonly log: SipMessage[] = [];
   readonly raw: string[] = [];
+  /** The latest call or ring. */
   call?: PanelCall;
+  /** Every dialog still open: more than one call at once means that the single line was not respected. */
+  readonly open = new Set<PanelCall>();
+  /** Panels called (INVITE accepted for processing), in order. */
+  readonly dialed: string[] = [];
+  /** Calls placed while another one of ours was still open. */
+  overlaps = 0;
+  private held?: { m: SipMessage; target: string };
   connections = 0;
   registrations = 0;
   private server!: tls.Server;
@@ -200,8 +218,9 @@ export class FakeCloud {
     this.log.push(m);
     [...this.wakers].forEach((f) => f());
     if (m.code || m.method === 'ACK') {
-      if (m.method === 'ACK' && this.call?.callId === m.callId && m.get('route') === this.recordRoute) {
-        this.startMedia();
+      const c = [...this.open].find((x) => x.callId === m.callId);
+      if (m.method === 'ACK' && c?.peer && m.get('route') === this.recordRoute) {
+        this.startMedia(c);
       }
       return;
     }
@@ -209,7 +228,16 @@ export class FakeCloud {
     if (inDialog && (m.get('route') !== this.recordRoute || m.first.split(' ')[1] !== this.contact)) {
       return; // as Flexisip: a request off the recorded route is dropped in silence
     }
-    if (m.method !== 'CANCEL' && !this.authorized(m)) {
+    if (m.method === 'CANCEL') {
+      this.reply(m, '200 OK');
+      if (this.held?.m.callId === m.callId) {
+        const { m: invite } = this.held;
+        this.held = undefined;
+        this.reply(invite, '487 Request Terminated');
+      }
+      return;
+    }
+    if (!this.authorized(m)) {
       const [code, name] = m.method === 'REGISTER' ? ['401 Unauthorized', 'WWW'] : ['407 Proxy Authentication Required', 'Proxy'];
       this.reply(m, code, [`${name}-Authenticate: Digest realm="${DOMAIN}", nonce="${randomBytes(6).toString('hex')}", opaque="x,y", qop="auth"`]);
       return;
@@ -229,13 +257,22 @@ export class FakeCloud {
         if (no) {
           this.reply(m, `${no} Not Found`);
         } else {
-          void this.answer(m);
+          this.dialed.push(target);
+          if (this.held || [...this.open].some((c) => !c.ring)) {
+            this.overlaps++;
+          }
+          if (this.o.hold) {
+            this.held = { m, target };
+            this.reply(m, '180 Ringing', [`Record-Route: ${this.recordRoute}`]);
+          } else {
+            void this.answer(m, target);
+          }
         }
         break;
       }
       case 'BYE':
-        this.reply(m, '200 OK');
-        this.endMedia();
+        setTimeout(() => this.reply(m, '200 OK'), this.o.byeDelay ?? 0);
+        this.endMedia(m.callId);
         break;
       default:
         this.reply(m, '200 OK');
@@ -244,16 +281,17 @@ export class FakeCloud {
 
   // ─── the panel ──────────────────────────────────────────────────────
 
-  private async openCall(callId: string, from: string, to: string, uri: string): Promise<PanelCall> {
+  private async openCall(panel: string, ring: boolean, callId: string, from: string, to: string, uri: string): Promise<PanelCall> {
     const bind = () => new Promise<Socket>((ok) => {
       const s = createSocket('udp4');
       s.bind(0, '127.0.0.1', () => ok(s));
     });
     const c: PanelCall = {
-      callId, from, to, uri, audio: await bind(), video: await bind(), key: randomBytes(30).toString('base64'), timers: [], heard: [],
+      panel, ring, callId, from, to, uri, audio: await bind(), video: await bind(), key: randomBytes(30).toString('base64'), timers: [], heard: [],
       rejected: 0, punched: 0,
     };
     this.call = c;
+    this.open.add(c);
     return c;
   }
 
@@ -265,11 +303,27 @@ export class FakeCloud {
       crypto, ''].join('\r\n');
   }
 
-  private peer?: Sdp;
+  get ringingBack(): boolean {
+    return !!this.held;
+  }
 
-  private async answer(m: SipMessage): Promise<void> {
-    const c = await this.openCall(m.callId, `${m.get('to')};tag=pnl1`, m.get('from'), '');
-    this.peer = parseSdp(m.body);
+  /** The panel answers the call it was holding. */
+  accept(): void {
+    const h = this.held!;
+    this.held = undefined;
+    void this.answer(h.m, h.target);
+  }
+
+  /** The panel ends the call by itself, as the 40517 does after about 11 s. */
+  hangUp(): void {
+    const c = this.call!;
+    this.request('BYE', c, `z9hG4bK${randomBytes(4).toString('hex')}`);
+    this.endMedia(c.callId);
+  }
+
+  private async answer(m: SipMessage, target: string): Promise<void> {
+    const c = await this.openCall(target, false, m.callId, `${m.get('to')};tag=pnl1`, m.get('from'), '');
+    c.peer = parseSdp(m.body);
     this.reply(m, '180 Ringing', [`Record-Route: ${this.recordRoute}`]);
     this.reply(m, '200 OK', [`Record-Route: ${this.recordRoute}`, `Contact: <${this.contact}>`, 'Content-Type: application/sdp'], this.sdp(c));
   }
@@ -278,15 +332,15 @@ export class FakeCloud {
   async press(panel = '55001'): Promise<{ callId: string; branch: string; fork: string }> {
     const callId = `ring-${randomBytes(4).toString('hex')}`;
     const from = `<sip:${panel}@${DOMAIN}>;tag=vis${randomBytes(2).toString('hex')}`;
-    const c = await this.openCall(callId, from, `<sip:${USER}@${DOMAIN}>`, '');
+    const c = await this.openCall(panel, true, callId, from, `<sip:${USER}@${DOMAIN}>`, '');
     const branch = `z9hG4bKr${randomBytes(4).toString('hex')}`;
     const fork = `${branch}f`;
     for (const b of [branch, fork]) {
       this.request('INVITE', c, b, this.sdp(c), 1);
     }
     const seen = await this.waitFor('183', (m) => m.code === 183 && m.callId === callId);
-    this.peer = parseSdp(seen.body);
-    this.startMedia();
+    c.peer = parseSdp(seen.body);
+    this.startMedia(c);
     return { callId, branch, fork };
   }
 
@@ -307,9 +361,8 @@ export class FakeCloud {
       `z9hG4bK${randomBytes(4).toString('hex')}`, body, 1, ['Panda: blue', 'Content-Type: text/plain']);
   }
 
-  private startMedia(): void {
-    const c = this.call!;
-    const peer = this.peer!;
+  private startMedia(c: PanelCall): void {
+    const peer = c.peer!;
     if (c.timers.length) {
       return;
     }
@@ -339,7 +392,7 @@ export class FakeCloud {
       h.writeUInt32BE(ssrc, 8);
       s.send(tx.protect(Buffer.concat([h, data])), port, '127.0.0.1');
     };
-    const pics = testClip();
+    const pics = testClip(SIZES[c.panel]);
     let n = 0;
     let vseq = 65500; // wraps during the first second
     let held: (() => void) | undefined;
@@ -383,12 +436,17 @@ export class FakeCloud {
     }, 20));
   }
 
-  endMedia(): void {
-    if (this.call) {
-      this.call.timers.forEach(clearInterval);
-      this.call.audio.close();
-      this.call.video.close();
-      this.call = undefined;
+  endMedia(callId?: string): void {
+    for (const c of [...this.open]) {
+      if (!callId || c.callId === callId) {
+        c.timers.forEach(clearInterval);
+        c.audio.close();
+        c.video.close();
+        this.open.delete(c);
+        if (this.call === c) {
+          this.call = undefined;
+        }
+      }
     }
   }
 }

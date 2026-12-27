@@ -24,6 +24,7 @@ export interface PlantConfig {
   statusTarget: string;
   openCurrent: boolean;
   answerOnView: boolean;
+  resumeView: boolean;
   importPhonebook: boolean;
   bridged: boolean;
   highQuality: boolean;
@@ -80,6 +81,7 @@ export function readPlants(config: PlatformConfig, warn: (m: string) => void): P
       statusTarget: target('statusTarget'),
       openCurrent: p.openCurrent === true,
       answerOnView: p.answerOnView === true,
+      resumeView: p.resumeView !== false,
       importPhonebook: p.importPhonebook !== false,
       bridged: p.bridged === true,
       highQuality: p.highQuality === true,

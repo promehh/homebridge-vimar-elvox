@@ -25,7 +25,7 @@ export interface SipOptions {
   videoKbps: number;
 }
 
-export type EndReason = 'hangup' | 'remote' | 'elsewhere' | 'cancelled' | 'timeout' | 'connection' | 'declined';
+export type EndReason = 'hangup' | 'remote' | 'elsewhere' | 'cancelled' | 'timeout' | 'connection' | 'declined' | 'yielded';
 
 export interface SipEvents {
   registered: [boolean];
@@ -36,6 +36,8 @@ export interface SipEvents {
   callEnded: [Call, EndReason];
   /** Body of a MESSAGE of the plant (`Panda: blue`). */
   plantMessage: [string];
+  /** A step of a call, for the diagnostic timeline. */
+  trace: [string];
 }
 
 export interface Ring {
@@ -93,6 +95,8 @@ const PORT = 5070;
 const RING_MAX = 90_000;
 const CALL_TIMEOUT = 45_000;
 const MESSAGE_TIMEOUT = 20_000;
+/** Longest wait for the cloud to confirm the end of a call. The line is ours again anyway: requests keep their order. */
+const END_TIMEOUT = 2000;
 const REGISTER_EXPIRES = 3600;
 const REGISTER_EVERY = 120;
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -109,6 +113,8 @@ export class CallError extends Error {
 
 export class SipClient extends EventEmitter<SipEvents> {
   registered = false;
+  /** Asked when a panel rings while the line is ours: true gives the line to the ring. */
+  mayYield: (panel: string) => boolean = () => false;
   private readonly transport: TlsTransport;
   private readonly auth: DigestAuth;
   private readonly aor: string;
@@ -482,12 +488,21 @@ export class SipClient extends EventEmitter<SipEvents> {
           cancel(); // a 200 that crosses it is closed by onStrayResponse
           finish(() => reject(new CallError(why)));
         };
-        const timer = setTimeout(() => giveUp('la targa non risponde'), Math.max(1000, deadline - Date.now()));
-        onAbort(() => giveUp('chiamata annullata'));
+        let timer = setTimeout(() => giveUp('la targa non risponde'), Math.max(1000, deadline - Date.now()));
+        onAbort(() => {
+          // The line is free only when the panel has confirmed: 487, or a 200 that crossed the CANCEL.
+          cancel();
+          this.emit('trace', 'CANCEL inviato');
+          clearTimeout(timer);
+          timer = setTimeout(() => finish(() => reject(new CallError('chiamata annullata'))), END_TIMEOUT);
+        });
         this.transactions.set(key, {
           onResponse: (m) => {
             if (m.cseqMethod !== 'INVITE') {
               return;
+            }
+            if (m.code > 100) {
+              this.emit('trace', `INVITE: ${m.code}`);
             }
             if (m.code >= 200) {
               finish(() => resolve(m));
@@ -499,6 +514,7 @@ export class SipClient extends EventEmitter<SipEvents> {
         });
         try {
           this.transport.send(raw);
+          this.emit('trace', 'INVITE inviato');
         } catch (e) {
           finish(() => reject(e as Error));
         }
@@ -512,7 +528,7 @@ export class SipClient extends EventEmitter<SipEvents> {
           auth = next;
           continue;
         }
-        throw new CallError(`la targa ha rifiutato la chiamata (${r.code} ${r.reason})`, r.code);
+        throw new CallError(isCancelled() ? 'chiamata annullata' : `la targa ha rifiutato la chiamata (${r.code} ${r.reason})`, r.code);
       }
 
       const dialog: Dialog = {
@@ -522,7 +538,7 @@ export class SipClient extends EventEmitter<SipEvents> {
       const remote = parseSdp(r.body || earlySdp);
       if (isCancelled() || !(usable(remote.audio) || usable(remote.video))) {
         this.trySend(ack);
-        void this.bye(dialog);
+        await this.bye(dialog);
         throw new CallError(isCancelled() ? 'chiamata annullata' : 'la targa ha risposto senza audio né video utilizzabili');
       }
       // Media first, then the ACK: the panel starts its video when the ACK arrives.
@@ -551,19 +567,36 @@ export class SipClient extends EventEmitter<SipEvents> {
 
   private async bye(d: Dialog): Promise<void> {
     const uri = d.routes.length ? d.contact || d.peerUri : d.peerUri;
+    this.emit('trace', 'BYE inviato');
     try {
       // The proxy challenges a BYE too: its last challenge saves a round trip.
-      const r = await this.authenticated('BYE', uri, d.callId, 5000,
+      const r = await this.authenticated('BYE', uri, d.callId, END_TIMEOUT,
         (cseq, auth) => this.inDialog('BYE', d, cseq, auth), this.proxyChallenge);
-      this.log.debug(`BYE: risposta ${r?.code ?? 'assente'}`);
+      this.emit('trace', `BYE: ${r?.code ?? 'nessuna risposta'}`);
     } catch (e) {
       this.log.debug(`BYE non inviato: ${errText(e)}`);
     }
   }
 
-  /** Ends the call in progress, or the one being placed. */
-  async hangup(): Promise<void> {
+  /** Gives up the call being placed. `dial` fails once the panel has let go. */
+  cancelDial(): void {
     this.outgoing?.cancel();
+  }
+
+  /** The line goes to a ring: what is there ends now, its last messages follow by themselves. */
+  private yieldLine(): void {
+    this.outgoing?.cancel();
+    this.outgoing = undefined;
+    const c = this.call;
+    if (c) {
+      this.endCall('yielded');
+      void this.bye(c.dialog);
+    }
+  }
+
+  /** Ends the call in progress, or the one being placed. Resolves when the cloud has confirmed, or soon after. */
+  async hangup(): Promise<void> {
+    this.cancelDial();
     const c = this.call;
     if (c) {
       this.endCall('hangup');
@@ -632,6 +665,7 @@ export class SipClient extends EventEmitter<SipEvents> {
       case 'BYE':
         if (this.call?.callId === m.callId) {
           this.trySend(this.response(m, '200 OK'));
+          this.emit('trace', 'BYE ricevuto');
           this.endCall('remote');
         } else {
           this.trySend(this.response(m, '481 Call/Transaction Does Not Exist'));
@@ -720,16 +754,19 @@ export class SipClient extends EventEmitter<SipEvents> {
       }
       return;
     }
+    const visitor = /^sips?:([^@;]+)@/i.exec(uriOf(m.get('from')))?.[1] ?? '';
+    const offer = m.body.trim() ? parseSdp(m.body) : undefined; // before the line is given away
+    if (this.busy && this.mayYield(visitor)) {
+      this.yieldLine();
+    }
     if (this.busy) {
       // 486 and never 603: a 6xx would cancel the ring on the Tab and on the other phones too.
       this.trySend(this.response(m, '486 Busy Here', { tag: hex8() }));
       return;
     }
 
-    const offer = m.body.trim() ? parseSdp(m.body) : undefined;
-    const caller = uriOf(m.get('from'));
     const ring: ActiveRing = {
-      callId: m.callId, caller: /^sips?:([^@;]+)@/i.exec(caller)?.[1] ?? '', hasVideo: usable(offer?.video),
+      callId: m.callId, caller: visitor, hasVideo: usable(offer?.video),
       invite: m, toTag: hex8(), lastResponse: '',
     };
     this.ring = ring;

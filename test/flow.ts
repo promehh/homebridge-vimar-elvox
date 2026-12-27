@@ -1,8 +1,5 @@
 /** The whole path, from the Vimar cloud (fake) to the phone (fake). Run by flow.test.ts, which prepares the CA. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { createSocket, type Socket } from 'node:dgram';
 import { mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:https';
@@ -18,9 +15,8 @@ import { DigestAuth } from '../dist/vimar/digest.js';
 import { Plant, type PlantOptions } from '../dist/vimar/plant.js';
 import { credentialsFromQr } from '../dist/vimar/qr.js';
 import { Redactor, SafeLog } from '../dist/vimar/redact.js';
-import { H264Depacketizer } from '../dist/vimar/rtp.js';
-import { SrtpContext } from '../dist/vimar/srtp.js';
 import { type CloudOptions, DOMAIN, FakeCloud, PASSWORD, USER, makeQr } from './cloud.ts';
+import { Phone } from './phone.ts';
 
 const TLS = { cert: process.env.TEST_CERT!, key: process.env.TEST_KEY! };
 const lines: string[] = [];
@@ -42,6 +38,7 @@ let delegate: StreamingDelegate | undefined;
 before(async () => {
   ffmpeg = (await findFfmpeg('', log))!;
   assert.ok(ffmpeg?.audio, 'ffmpeg with libfdk_aac');
+  Phone.ffmpeg = ffmpeg.path;
 });
 afterEach(async () => {
   Phone.all.forEach((p) => p.stopTalking());
@@ -64,7 +61,7 @@ async function setup(c: Partial<CloudOptions> = {}, p: Partial<PlantOptions> = {
   await cloud.start();
   plant = new Plant({
     credentials: credentialsFromQr(makeQr()), deviceName: 'Homebridge', cameraTarget: '', doorTarget: '', doorCommand: '', statusTarget: '',
-    openCurrent: false, answerOnView: false, importPhonebook: false, videoKbps: 256, maxViewSeconds: 120, maxCallSeconds: 300, storageDir: dir, ...p,
+    openCurrent: false, answerOnView: false, importPhonebook: false, videoKbps: 256, maxViewSeconds: 120, maxCallSeconds: 300, resumeView: false, storageDir: dir, ...p,
   }, log);
   const snapshots = new Snapshots(ffmpeg, log);
   plant.on('media', (m) => snapshots.attach(m));
@@ -76,114 +73,6 @@ async function setup(c: Partial<CloudOptions> = {}, p: Partial<PlantOptions> = {
   plant.start();
   await until('registered', () => plant!.sip.registered);
   return { cloud, plant, delegate, snapshots, stopped, rings, dir };
-}
-
-/** An iPhone, as HomeKit makes it behave towards a camera. */
-class Phone {
-  id = hap.uuid.generate(randomBytes(4).toString('hex'));
-  nals: Buffer[] = [];
-  audio: Buffer[] = [];
-  bad = 0;
-  private v!: Socket;
-  private a!: Socket;
-  private key = randomBytes(30);
-  private returnPort = 0;
-  private videoPort = 0;
-  private rr?: NodeJS.Timeout;
-  /** Killed after every test: one left behind would keep the runner waiting. */
-  static readonly all = new Set<Phone>();
-  private talkers: ReturnType<typeof spawn>[] = [];
-  readonly target: StreamingDelegate;
-
-  constructor(target: StreamingDelegate) {
-    this.target = target;
-    Phone.all.add(this);
-  }
-
-  async open(): Promise<void> {
-    const bind = () => new Promise<Socket>((ok) => {
-      const s = createSocket('udp4');
-      s.bind(0, '127.0.0.1', () => ok(s));
-    });
-    [this.v, this.a] = [await bind(), await bind()];
-    const rtcp = (d: Buffer) => d[1] >= 192 && d[1] <= 223;
-    const rx = [new SrtpContext(this.key.toString('base64')), new SrtpContext(this.key.toString('base64'))];
-    const depay = new H264Depacketizer((n) => this.nals.push(Buffer.from(n)));
-    this.v.on('message', (d) => {
-      if (!rtcp(d)) {
-        const p = rx[0].unprotect(d);
-        if (p) {
-          assert.equal(p[1] & 0x7f, 99);
-          depay.push(p.subarray(12), false);
-        } else {
-          this.bad++;
-        }
-      }
-    });
-    this.a.on('message', (d) => {
-      if (!rtcp(d)) {
-        const p = rx[1].unprotect(d);
-        if (p) {
-          assert.equal(p[1] & 0x7f, 110);
-          this.audio.push(p);
-        } else {
-          this.bad++;
-        }
-      }
-    });
-    const src = (s: Socket) => ({
-      port: s.address().port, srtpCryptoSuite: 0, srtp_key: this.key.subarray(0, 16), srtp_salt: this.key.subarray(16),
-    });
-    const r = await new Promise<any>((ok, no) => this.target.prepareStream({
-      sessionID: this.id, sourceAddress: '127.0.0.1', targetAddress: '127.0.0.1', addressVersion: 'ipv4', video: src(this.v), audio: src(this.a),
-    } as never, (e, x) => (e ? no(e) : ok(x))));
-    this.returnPort = r.audio.port;
-    this.videoPort = r.video.port;
-    await new Promise<void>((ok, no) => this.target.handleStreamRequest({
-      sessionID: this.id, type: 'start',
-      video: { codec: 0, profile: 0, level: 0, packetizationMode: 0, width: 1280, height: 720, fps: 25, pt: 99, ssrc: 1, max_bit_rate: 299, rtcp_interval: 0.5, mtu: 1378 },
-      audio: { codec: 'AAC-eld', channel: 1, bit_rate: 0, sample_rate: 16, packet_time: 30, pt: 110, ssrc: 1, max_bit_rate: 24, rtcp_interval: 5, comfort_pt: 13, comfortNoiseEnabled: false },
-    } as never, (e) => (e ? no(e) : ok())));
-    this.rr = setInterval(() => this.v.send(Buffer.from([0x81, 201, 0, 1, 0, 0, 0, 1]), this.videoPort, '127.0.0.1'), 500);
-  }
-
-  /** One continuous stream, as the phone sends: background noise, then a voice from `after` seconds on. */
-  talk(after: number): void {
-    const k = this.key.toString('base64');
-    this.talkers.push(spawn(ffmpeg.path, ['-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `sine=f=700:r=16000,volume='if(lt(t,${after}),0.05,4)':eval=frame`, '-ac', '1',
-      '-c:a', 'libfdk_aac', '-profile:a', 'aac_eld', '-flags', '+global_header', '-b:a', '24k', '-payload_type', '110', '-ssrc', '77',
-      '-f', 'rtp', '-srtp_out_suite', 'AES_CM_128_HMAC_SHA1_80', '-srtp_out_params', k,
-      `srtp://127.0.0.1:${this.returnPort}?rtcpport=${this.returnPort}&pkt_size=188`], { stdio: 'ignore' }));
-  }
-
-  stopTalking(): void {
-    this.talkers.splice(0).forEach((t) => t.kill('SIGKILL'));
-  }
-
-  /** Decodes what arrived: number of pictures and size. */
-  pictures(): { count: number; width: number; height: number } {
-    const es = Buffer.concat(this.nals.flatMap((n) => [Buffer.from([0, 0, 0, 1]), n]));
-    const out = execFileSync(ffmpeg.path, ['-loglevel', 'error', '-f', 'h264', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'image2pipe', '-c:v', 'pgm', 'pipe:1'],
-      { input: es, maxBuffer: 1 << 28 });
-    const m = /^P5\s+(\d+) (\d+)\s+255\s/.exec(out.subarray(0, 30).toString('latin1'))!;
-    const [width, height] = [Number(m[1]), Number(m[2])];
-    return { count: Math.round(out.length / (width * height + m[0].length)), width, height };
-  }
-
-  close(): void {
-    this.stopTalking();
-    clearInterval(this.rr);
-    this.target.handleStreamRequest({ sessionID: this.id, type: 'stop' } as never, () => undefined);
-    this.v.close();
-    this.a.close();
-  }
-
-  release(): void {
-    this.stopTalking();
-    clearInterval(this.rr);
-    this.v.close();
-    this.a.close();
-  }
 }
 
 const peak = (b: Buffer[]) => b.slice(-50).filter((p) => p.some((x) => (x & 0x7f) < 0x50)).length;

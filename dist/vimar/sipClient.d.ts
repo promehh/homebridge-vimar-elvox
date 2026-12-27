@@ -10,7 +10,7 @@ export interface SipOptions {
     /** b=AS asked to the panel, kbit/s. */
     videoKbps: number;
 }
-export type EndReason = 'hangup' | 'remote' | 'elsewhere' | 'cancelled' | 'timeout' | 'connection' | 'declined';
+export type EndReason = 'hangup' | 'remote' | 'elsewhere' | 'cancelled' | 'timeout' | 'connection' | 'declined' | 'yielded';
 export interface SipEvents {
     registered: [boolean];
     /** A panel rings. Its media (preview) is already receiving, when the panel offered any. */
@@ -20,6 +20,8 @@ export interface SipEvents {
     callEnded: [Call, EndReason];
     /** Body of a MESSAGE of the plant (`Panda: blue`). */
     plantMessage: [string];
+    /** A step of a call, for the diagnostic timeline. */
+    trace: [string];
 }
 export interface Ring {
     callId: string;
@@ -46,6 +48,8 @@ export declare class SipClient extends EventEmitter<SipEvents> {
     private readonly o;
     private readonly log;
     registered: boolean;
+    /** Asked when a panel rings while the line is ours: true gives the line to the ring. */
+    mayYield: (panel: string) => boolean;
     private readonly transport;
     private readonly auth;
     private readonly aor;
@@ -93,7 +97,11 @@ export declare class SipClient extends EventEmitter<SipEvents> {
     private invite;
     private inDialog;
     private bye;
-    /** Ends the call in progress, or the one being placed. */
+    /** Gives up the call being placed. `dial` fails once the panel has let go. */
+    cancelDial(): void;
+    /** The line goes to a ring: what is there ends now, its last messages follow by themselves. */
+    private yieldLine;
+    /** Ends the call in progress, or the one being placed. Resolves when the cloud has confirmed, or soon after. */
     hangup(): Promise<void>;
     private endCall;
     private trySend;

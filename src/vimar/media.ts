@@ -32,6 +32,8 @@ export interface MediaEvents {
   h264: [Buffer];
   /** 20 ms of PCMU from the panel, always at an even pace (silence when nothing comes). */
   audio: [Buffer];
+  /** First video packet of the call. */
+  firstPacket: [];
   /** First decodable picture of the call. */
   picture: [];
   /** New parameter sets of this panel. */
@@ -64,6 +66,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
   private txQueue: Buffer = Buffer.alloc(0);
   private rxQueue: Buffer = Buffer.alloc(0);
   private readonly ssrc = randomBytes(4).readUInt32BE();
+  private sent = 0;
   private seq = randomBytes(2).readUInt16BE() & 0x7fff;
   private ts = randomBytes(4).readUInt32BE();
   private audioPt = 0;
@@ -188,7 +191,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
 
   /** Counts only: safe for the logs. */
   stats(): string {
-    return `audio ${this.audio.packets} pacchetti (${this.audio.rejected} scartati), `
+    return `audio ${this.audio.packets} pacchetti (${this.audio.rejected} scartati, ${this.sent} inviati), `
       + `video ${this.video.packets} pacchetti (${this.video.rejected} scartati)`;
   }
 
@@ -210,7 +213,9 @@ export class MediaSession extends EventEmitter<MediaEvents> {
       line.rejected++;
       return;
     }
-    line.packets++;
+    if (line.packets++ === 0 && line === this.video) {
+      this.emit('firstPacket');
+    }
     if (line === this.video && this.videoPts.size && !this.videoPts.has(pt)) {
       return;
     }
@@ -314,6 +319,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     voice.copy(rtp, 12);
     this.seq = (this.seq + 1) & 0xffff;
     this.ts = (this.ts + FRAME) >>> 0;
+    this.sent++;
     this.sendTo(line, line.tx ? line.tx.protect(rtp) : rtp);
   }
 

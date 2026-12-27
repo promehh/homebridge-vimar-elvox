@@ -6,8 +6,9 @@ import type {
 } from 'homebridge';
 import { pcmToUlaw, rms } from '../vimar/g711.js';
 import type { MediaSession } from '../vimar/media.js';
+import type { View } from '../vimar/line.js';
 import type { Plant } from '../vimar/plant.js';
-import { type SafeLog, errText } from '../vimar/redact.js';
+import type { SafeLog } from '../vimar/redact.js';
 import { type FfmpegInfo, FfmpegProcess, H264_INPUT } from './ffmpeg.js';
 import type { Snapshots } from './snapshot.js';
 
@@ -16,10 +17,17 @@ const VOICE_RMS = 800;
 const VOICE_BYTES = 16 * 200; // 200 ms of 16-bit PCM at 8 kHz
 /** No RTCP from the phone for this long: it is gone. */
 const PHONE_GONE_MS = 30_000;
+/** A stream that was prepared and never started. */
+const START_TIMEOUT_MS = 20_000;
+let count = 0;
 /** AudioSpecificConfig of AAC-ELD, 16 kHz mono, as HomeKit sends it. */
 const ELD_CONFIG = 'F8F0212C00BC00';
 
 interface Session {
+  view: View;
+  preparedAt: number;
+  startedAt: number;
+  unused?: NodeJS.Timeout;
   request: PrepareStreamRequest;
   videoSsrc: number;
   audioSsrc: number;
@@ -29,9 +37,13 @@ interface Session {
   audio?: FfmpegProcess;
   talk?: FfmpegProcess;
   attached?: MediaSession;
+  /** First media given to this session. */
+  attachedAt?: number;
   detach?: () => void;
   watchdog?: NodeJS.Timeout;
   lastSeen: number;
+  /** The phone has sent its first RTCP. */
+  heard?: boolean;
 }
 
 function udp(family: 'ipv4' | 'ipv6'): Promise<Socket> {
@@ -63,23 +75,10 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     private readonly ffmpeg: FfmpegInfo | undefined,
     private readonly snapshots: Snapshots,
     private readonly log: SafeLog,
-    private readonly panel = '',
-  ) {
-    plant.on('media', (m, panel) => {
-      if (this.panel && panel !== this.panel) return;
-      if (!this.panel && plant.panels.length > 1 && panel !== plant.panels[0].gid) return;
-      for (const s of this.sessions.values()) {
-        this.attach(s, m);
-      }
-    });
-    plant.on('mediaEnded', () => {
-      for (const [id, s] of [...this.sessions]) {
-        if (s.video) {
-          this.close(id, true);
-        }
-      }
-    });
-  }
+    /** Doorbell shown here: '' = the main one, otherwise the id of the extra panel. */
+    private readonly door = '',
+    private readonly phoneGoneMs = PHONE_GONE_MS,
+  ) {}
 
   handleSnapshotRequest(_request: SnapshotRequest, callback: SnapshotRequestCallback): void {
     this.snapshots.get().then((b) => callback(undefined, b), (e) => callback(e as Error));
@@ -90,13 +89,27 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       const rtcp = await udp(request.addressVersion);
       const audioReturnPort = await freePort(request.addressVersion);
       const generate = () => this.api.hap.CameraController.generateSynchronisationSource();
+      const id = request.sessionID;
+      const tag = `v${++count}`;
+      const now = performance.now();
       const s: Session = {
-        request, rtcp, audioReturnPort, videoSsrc: generate(), audioSsrc: generate(), lastSeen: Date.now(),
+        request, rtcp, audioReturnPort, videoSsrc: generate(), audioSsrc: generate(), lastSeen: now, preparedAt: now, startedAt: 0,
+        view: {
+          tag, door: this.door,
+          attach: (m, call) => this.attach(s, m, call),
+          end: (reason) => this.close(id, reason),
+        },
       };
       rtcp.on('message', () => {
-        s.lastSeen = Date.now();
+        if (!s.heard) {
+          s.heard = true;
+          this.plant.trace('primo RTCP dal telefono', { vista: tag, dopo_start: Math.round(performance.now() - s.startedAt) });
+        }
+        s.lastSeen = performance.now();
       });
-      this.sessions.set(request.sessionID, s);
+      s.unused = setTimeout(() => this.close(id, 'mai avviata'), START_TIMEOUT_MS);
+      this.sessions.set(id, s);
+      this.plant.trace('HomeKit prepare', { vista: tag, porta: this.door });
       return {
         video: { port: rtcp.address().port, ssrc: s.videoSsrc, srtp_key: request.video.srtp_key, srtp_salt: request.video.srtp_salt },
         audio: { port: audioReturnPort, ssrc: s.audioSsrc, srtp_key: request.audio.srtp_key, srtp_salt: request.audio.srtp_salt },
@@ -111,7 +124,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       return;
     }
     if (request.type === StreamRequestTypes.STOP) {
-      this.close(request.sessionID, false);
+      this.close(request.sessionID);
     }
     callback(); // RECONFIGURE: the panel decides the quality
   }
@@ -120,11 +133,14 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     const id = r.sessionID;
     const s = this.sessions.get(id);
     if (!s || !this.ffmpeg) {
-      this.close(id, false);
+      this.close(id);
       callback(new Error(s ? 'ffmpeg non disponibile' : 'sessione sconosciuta'));
       return;
     }
-    const failed = () => this.close(id, true);
+    clearTimeout(s.unused);
+    s.startedAt = performance.now();
+    this.plant.trace('HomeKit start', { vista: s.view.tag, dopo_prepare: Math.round(s.startedAt - s.preparedAt) });
+    const failed = () => this.close(id, 'ffmpeg terminato');
     const v6 = s.request.addressVersion === 'ipv6';
     const host = v6 ? `[${s.request.targetAddress}]` : s.request.targetAddress;
     const key = (x: { srtp_key: Buffer; srtp_salt: Buffer }) => Buffer.concat([x.srtp_key, x.srtp_salt]).toString('base64');
@@ -136,6 +152,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     this.log.debug(`Casa apre il video ${video.width}x${video.height}@${video.fps}, ${video.max_bit_rate} kbit/s`);
 
     s.video = new FfmpegProcess(this.ffmpeg.path, [
+      '-progress', 'pipe:1', '-stats_period', '0.25',
       ...H264_INPUT, '-an',
       '-vf', `fps=${Math.min(video.fps, 25)},scale='min(${video.width},iw)':'min(${video.height},ih)'`
         + ':force_original_aspect_ratio=decrease:force_divisible_by=2',
@@ -145,6 +162,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       '-b:v', `${video.max_bit_rate}k`, '-maxrate', `${video.max_bit_rate}k`, '-bufsize', `${video.max_bit_rate * 2}k`,
       '-payload_type', String(video.pt), '-ssrc', String(s.videoSsrc), '-f', 'rtp', ...srtp(s.request.video, Math.min(video.mtu, 1316)),
     ], 'video', this.log, failed);
+    this.reportFirstPicture(s);
 
     if (this.ffmpeg.audio) {
       s.audio = new FfmpegProcess(this.ffmpeg.path, [
@@ -156,26 +174,30 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       this.startTalk(s, audio.pt, key(s.request.audio), v6);
     }
 
-    s.lastSeen = Date.now();
+    s.lastSeen = performance.now();
     s.watchdog = setInterval(() => {
-      if (Date.now() - s.lastSeen > PHONE_GONE_MS) {
+      if (performance.now() - s.lastSeen > this.phoneGoneMs) {
         this.log.info('il telefono non risponde più: chiudo il video');
-        this.close(id, true);
+        this.close(id, 'nessun RTCP dal telefono');
       }
-    }, 5000);
+    }, Math.min(5000, this.phoneGoneMs / 3));
 
-    const media = this.plant.media;
-    const mine = this.panel
-      ? this.plant.currentPanel === this.panel
-      : this.plant.panels.length <= 1 || this.plant.currentPanel === this.plant.panels[0].gid;
-    if (media && mine) {
-      this.attach(s, media);
-    }
     // The answer goes out at once: calling the panel takes a few seconds.
     callback();
-    this.plant.openView(s, this.panel).catch((e) => {
-      this.log.warn(`video non disponibile: ${errText(e)}`);
-      this.close(id, true);
+    this.plant.line.open(s.view);
+  }
+
+  /** ffmpeg tells how many pictures it has sent: the first report above zero closes the timeline of the opening. */
+  private reportFirstPicture(s: Session): void {
+    let done = false;
+    s.video!.onData((d) => {
+      if (!done && /^frame=\s*[1-9]/m.test(d.toString())) {
+        done = true;
+        const now = performance.now();
+        this.plant.trace('primo video da ffmpeg', {
+          vista: s.view.tag, dopo_start: Math.round(now - s.startedAt), dopo_attach: Math.round(now - (s.attachedAt ?? now)),
+        });
+      }
     });
   }
 
@@ -198,26 +220,29 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       const all = Buffer.concat([odd, d]);
       const pcm = all.subarray(0, all.length & ~1);
       odd = all.subarray(pcm.length);
-      s.lastSeen = Date.now();
+      s.lastSeen = performance.now();
       voiced = rms(pcm) >= VOICE_RMS ? voiced + pcm.length : 0;
       if (voiced >= VOICE_BYTES) {
-        this.plant.talk();
+        this.plant.line.talk(s.view);
       }
-      this.plant.sendVoice(pcmToUlaw(pcm));
+      this.plant.line.voice(s.view, pcmToUlaw(pcm));
     });
     s.talk = talk;
   }
 
-  private attach(s: Session, media: MediaSession): void {
+  private attach(s: Session, media: MediaSession, call: string): void {
     if (!s.video || s.attached === media) {
       return;
     }
     s.detach?.();
     s.attached = media;
+    s.attachedAt ??= performance.now();
     const { video, audio } = s;
     const onVideo = (d: Buffer) => video.write(d);
     const onAudio = (d: Buffer) => audio?.write(d);
-    media.replay().forEach(onVideo);
+    const replay = media.replay();
+    this.plant.trace('media collegato a ffmpeg', { vista: s.view.tag, chiamata: call, replay: replay.length });
+    replay.forEach(onVideo);
     media.on('h264', onVideo);
     media.on('audio', onAudio);
     s.detach = () => {
@@ -226,27 +251,32 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     };
   }
 
-  private close(id: string, force: boolean): void {
+  /** `reason`: the plugin ends the session. Without it, Home did. */
+  private close(id: string, reason = ''): void {
     const s = this.sessions.get(id);
     if (!s) {
       return;
     }
     this.sessions.delete(id);
     clearInterval(s.watchdog);
+    clearTimeout(s.unused);
+    this.plant.trace(reason ? 'force-stop' : 'HomeKit stop', {
+      vista: s.view.tag, motivo: reason, durata: s.startedAt ? Math.round(performance.now() - s.startedAt) : undefined,
+    });
     s.detach?.();
     s.video?.stop();
     s.audio?.stop();
     s.talk?.stop();
     s.rtcp.close();
-    this.plant.closeView(s);
-    if (force) {
+    this.plant.line.close(s.view);
+    if (reason) {
       this.controller.forceStopStreamingSession(id);
     }
   }
 
   stop(): void {
     for (const id of [...this.sessions.keys()]) {
-      this.close(id, false);
+      this.close(id);
     }
   }
 }

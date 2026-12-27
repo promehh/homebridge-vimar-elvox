@@ -6,7 +6,7 @@ import type { FfmpegInfo } from './ffmpeg.js';
 import { Snapshots } from './snapshot.js';
 import { StreamingDelegate } from './streaming.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.19';
 
 export function setInfo(api: API, accessory: PlatformAccessory, model: string, serial: string): void {
   const { Service, Characteristic } = api.hap;
@@ -115,15 +115,14 @@ export class Doorbell {
     accessory.configureController(controller);
 
     // The snapshot decoder starts with the media, so that the ring notification has its picture.
-    plant.on('media', (m, panel) => {
-      if (c.panel ? panel === c.panel : plant.panels.length <= 1 || panel === plant.panels[0].gid) {
+    plant.on('media', (m, door) => {
+      if (door === (c.panel ?? '')) {
         snapshots.attach(m);
       }
     });
     plant.on('ring', (caller) => {
       // Each panel rings its own doorbell; unknown callers ring the main one.
-      const known = plant.panels.some((x) => x.gid === caller);
-      if (c.panel ? caller === c.panel : !known || caller === plant.panels[0]?.gid) {
+      if (plant.doorOf(caller) === (c.panel ?? '')) {
         controller.ringDoorbell();
       }
     });

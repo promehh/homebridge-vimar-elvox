@@ -43,6 +43,7 @@ export function readPlants(config, warn) {
             statusTarget: target('statusTarget'),
             openCurrent: p.openCurrent === true,
             answerOnView: p.answerOnView === true,
+            resumeView: p.resumeView !== false,
             importPhonebook: p.importPhonebook !== false,
             bridged: p.bridged === true,
             highQuality: p.highQuality === true,

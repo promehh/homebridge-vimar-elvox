@@ -1,7 +1,7 @@
 {
   "name": "homebridge-vimar-elvox",
-  "displayName": "Homebridge Vimar Elvox",
-  "version": "1.0.18",
+  "displayName": "Vimar Elvox",
+  "version": "1.0.19",
   "description": "Videocitofoni Elvox/Vimar Due Fili Plus (Tab 7S Up 40517 e simili) in Apple Home: campanello video, chiamata alla targa, apertura porta/cancello e attuatori, via cloud Vimar.",
   "type": "module",
   "main": "dist/index.js",

@@ -62,6 +62,15 @@ export class SafeLog {
         }
     }
 }
+/**
+ * Diagnostic timeline, at debug level. The time is monotonic (ms since the process
+ * started), so that delays can be measured even across a clock change; the names of
+ * views (v…), calls (c…) and rings (q…) are counters and tell nothing about the plant.
+ */
+export function tracer(log) {
+    return (step, fields = {}) => log.debug([`[+${Math.round(performance.now())} ms] ${step}`,
+        ...Object.entries(fields).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${v}`)].join(' '));
+}
 export function errText(e) {
     return e instanceof Error ? e.message : String(e);
 }

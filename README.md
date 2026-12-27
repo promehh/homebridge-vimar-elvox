@@ -1,26 +1,27 @@
-# homebridge-vimar-elvox
+# Vimar Elvox per Homebridge
 
-Il videocitofono **Elvox/Vimar Due Fili Plus** in **Apple Home**, con [Homebridge](https://homebridge.io).
-Scritto per il **Tab 7S Up 40517**, collegato al cloud Vimar come fa l'app **View**.
+I videocitofoni **Elvox/Vimar Due Fili Plus** in **Apple Home**, con [Homebridge](https://homebridge.io).
+Scritto per il **Tab 7S Up 40517**, collegato al cloud Vimar come fa l'app **View**. Il pacchetto si chiama `homebridge-vimar-elvox`.
 
-*English: Homebridge plugin for Elvox/Vimar Due Fili Plus video intercoms (Tab 40517 and similar) over the Vimar cloud: video doorbell,
-two-way audio, door and gate. It is a TypeScript port of the Home Assistant integration
+*English: Homebridge plugin for Elvox/Vimar Due Fili Plus video intercoms (Tab 40517 and similar) over the Vimar cloud: video doorbell
+for each entrance panel, two-way audio, door, gate and stair lights. It is a TypeScript port of the Home Assistant integration
 [ha-vimar-intercom](https://github.com/ha-vimar/ha-vimar-intercom).*
 
-> **Stato: 1.0.0, non ancora provata su un impianto reale.** I test usano un cloud Vimar simulato, con registrazione, squillo, video,
-> voce e apertura. Il protocollo viene da ha-vimar-intercom, che gli autori hanno verificato anche su un 40517.
+> **Stato della 1.0.19.** Su un impianto reale con Tab 40517 e due targhe, le versioni precedenti hanno registrato, squillato, chiamato
+> le targhe e azionato gli attuatori. La nuova gestione della linea (cambio targa e ripresa del video) è provata solo con un
+> cloud Vimar simulato: la conferma sull'impianto reale deve ancora arrivare.
 
 ## Cosa trovi in Casa
 
 | | |
 |---|---|
-| **Campanello** | Notifica con la foto di chi suona. Aprendola vedi l'anteprima **senza rispondere**; rispondi premendo *Parla* e parlando. |
-| **Video su richiesta** | Apri la videocamera: il plugin chiama la targa. Chiudi: riaggancia. |
-| **Porta** | Una serratura nel campanello. Torna "chiusa" dopo 5 secondi: l'impianto non comunica lo stato reale. |
-| **Cancello, luci scale, altro** | Una serratura o un pulsante per ogni attuatore dell'impianto. |
+| **Un campanello per ogni targa** | Notifica con la foto di chi suona. Aprendola vedi l'anteprima **senza rispondere**; rispondi premendo *Parla* e parlando. |
+| **Video su richiesta** | Apri la videocamera: il plugin chiama quella targa. Chiudi: riaggancia dopo 5 secondi. |
+| **Serratura nel campanello** | Quella della targa: per esempio il cancello pedonale all'esterno e la porta scale all'interno. |
+| **Attuatori** | Ogni attuatore della rubrica ha anche un suo tasto: serratura per porte e cancelli, interruttore per luci e altro. |
 
-Il video non è continuo: esiste solo durante uno squillo o una chiamata, come nell'app View. Mentre guardi, la targa è occupata anche
-per gli altri appartamenti; per questo la vista si chiude da sola dopo 2 minuti se non parli.
+Il video non è continuo: esiste solo durante uno squillo o una chiamata, come nell'app View. Per questo l'immagine di anteprima in Casa
+è quella dell'ultima chiamata: aggiornarla vorrebbe dire chiamare la targa, e il plugin non lo fa mai da solo.
 
 ## Requisiti
 
@@ -36,7 +37,7 @@ Nella Homebridge UI apri il menu **⋮ → Terminale** (oppure usa `sudo hb-shel
 npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
 ```
 
-Poi riavvia Homebridge. Se Homebridge è installato con `npm install -g`, il comando è:
+Poi riavvia Homebridge. Se il plugin gira in un child bridge, basta riavviare quello. Se Homebridge è installato con `npm install -g`, il comando è:
 
 ```bash
 sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
@@ -64,13 +65,38 @@ Homebridge, invece di riusare quello di un telefono.
 
 ### 3. Impostazioni del plugin
 
-Homebridge UI → **Plugin** → *Homebridge Vimar Elvox* → **Impostazioni**: nome (per esempio `Condominio`) e testo del QR. Salva e
+Homebridge UI → **Plugin** → *Vimar Elvox* → **Impostazioni**: nome (per esempio `Condominio`) e testo del QR. Salva e
 riavvia. Nel log deve comparire `registrato sul cloud Vimar`.
 
 ### 4. Aggiungi il campanello in Casa
 
-Il campanello è un accessorio **separato** dal bridge: in Casa scegli **+ → Aggiungi accessorio → Altre opzioni**, seleziona
-`Condominio` e usa il codice di configurazione di Homebridge. Porta e cancello aggiuntivi compaiono invece da soli nel bridge.
+- **`bridged` spento (predefinito)**: il campanello principale è un accessorio **separato** dal bridge. In Casa scegli **+ → Aggiungi
+  accessorio → Altre opzioni**, seleziona il suo nome e usa il codice di configurazione di Homebridge.
+- **`bridged` acceso**: compare nel bridge insieme a tutto il resto, senza un secondo abbinamento.
+
+Le targhe aggiuntive e gli attuatori compaiono sempre da soli nel bridge. Perché l'iPhone avvisi quando suonano, le **notifiche** del
+campanello vanno attivate nelle sue impostazioni in Casa, per ogni targa.
+
+## Due targhe, una sola linea
+
+Il plugin legge le targhe dalla rubrica dell'impianto. La prima è il campanello principale, con il nome che dai all'impianto; ognuna
+delle altre diventa un campanello in più, con il nome che ha in rubrica e la serratura del suo attuatore.
+
+L'impianto dà a Homebridge **una sola linea**: si vede una targa per volta. Le regole sono queste.
+
+1. **Uno squillo ha la precedenza**: se stai solo guardando una targa e suonano dall'altra, la vista si chiude e parte lo squillo. Una
+   conversazione in corso invece non viene interrotta.
+2. **Tra due viste vince l'ultima aperta**, anche se è di un altro telefono: il plugin riaggancia la prima targa, aspetta la conferma e
+   chiama la seconda. Se due persone guardano la **stessa** targa, condividono la chiamata.
+3. **Se la targa chiude mentre guardi**, il plugin la richiama e il video riprende nella stessa finestra dopo una breve pausa. Succede: sul
+   40517 di riferimento la targa chiude dopo circa 11 secondi. Vale fino a `maxViewSeconds`, e non se stavi parlando. Si spegne con
+   `resumeView`.
+
+## Attuatori
+
+Porte, cancelli e luci vengono letti dalla rubrica. Per correggerne uno basta il suo **nome**, senza comando: per esempio le luci scale come
+interruttore che resta acceso 60 secondi, come il timer vero. Per aggiungerne uno che non viene rilevato servono anche `command` e `target`.
+Le serrature tornano "chiuse" dopo `relockSeconds`: l'impianto non comunica lo stato reale.
 
 ### Esempio di `config.json`
 
@@ -80,37 +106,48 @@ Il campanello è un accessorio **separato** dal bridge: in Casa scegli **+ → A
   "name": "Vimar Elvox",
   "plants": [
     {
-      "name": "Condominio",
+      "name": "Targa Esterna",
       "pairingQr": "TESTO_DEL_QR",
-      "doorName": "Portone",
+      "doorName": "Cancello Pedonale",
+      "highQuality": true,
       "actuators": [
-        { "name": "Cancello", "command": "COMANDO", "target": "55003", "type": "lock" }
+        { "name": "Luci Scale", "type": "switch", "onSeconds": 60 }
       ]
     }
   ]
 }
 ```
 
-`actuators` serve solo se il cancello non viene rilevato da solo.
 
 ### Opzioni di ogni impianto
 
 | Opzione | Predefinito | |
 |---|---|---|
-| `name` | `Videocitofono` | Nome del campanello |
+| `name` | `Videocitofono` | Nome del campanello principale |
 | `pairingQr` / `pairingQrImage` | | Testo del QR, oppure percorso di una sua foto |
 | `doorName`, `lock`, `relockSeconds` | `Porta`, `true`, `5` | Serratura nel campanello |
 | `importPhonebook` | `true` | Rileva porta, targa e attuatori dalla rubrica dell'impianto |
 | `actuators` | | Attuatori aggiuntivi o correzioni di quelli rilevati: `name`, `command`, `target`, `type` (`lock` o `switch`), `onSeconds` (per i pulsanti, quanto lo switch resta acceso in Casa: es. `60` per luci scale con timer di un minuto) |
 | `hiddenActuators` | | Nomi degli attuatori rilevati da nascondere |
 | `answerOnView` | `false` | Risponde appena apri il video durante uno squillo |
+| `resumeView` | `true` | Richiama la targa che chiude mentre stai guardando |
 | `openCurrent` | `false` | Durante uno squillo apre l'ingresso che chiama (`OPEN_CURRENT`), per i condomini con più targhe |
-| `highQuality` | `false` | Chiede 2 Mbit/s invece di 256 kbit/s; via cloud può bloccarsi |
-| `bridged` | `false` | Mette il campanello dentro il bridge |
+| `highQuality` | `false` | Chiede alla targa 2 Mbit/s invece di 256 kbit/s: immagine molto più nitida, ma via cloud può bloccarsi. La qualità finale la decide comunque Casa, in base alla rete del telefono |
+| `bridged` | `false` | Mette il campanello principale dentro il bridge |
 | `cameraTarget`, `doorTarget`, `doorCommand`, `statusTarget` | automatico | ID e comandi dell'impianto, se il rilevamento non basta |
-| `maxViewSeconds`, `maxCallSeconds` | `120`, `300` | Durata massima della vista senza parlare e della chiamata |
+| `maxViewSeconds`, `maxCallSeconds` | `120`, `300` | Durata massima della vista senza parlare (riprese comprese) e di una chiamata |
 
 Per tutta la piattaforma: `deviceName`, `ffmpegPath`, `debug`.
+
+## Limiti noti
+
+- Mentre guardi, la targa è occupata anche per gli altri appartamenti e per l'app View. Per questo la vista ha una durata massima.
+- Durante la vista normale Casa non mostra la serratura: compare nella schermata dello squillo. Per aprire usa il tasto dell'attuatore.
+- Quando il plugin chiude una sessione, Casa non chiude la finestra: resta sull'ultima immagine e può riprovare da sola dopo circa
+  30 secondi. Due telefoni aperti su targhe diverse possono quindi togliersi la linea a vicenda.
+- Uno squillo dalla stessa targa che il plugin sta chiamando in quell'istante viene ignorato, perché non si distingue da un'eco della
+  chiamata. Il Tab suona comunque.
+- Un comando inviato non viene mai ripetuto da solo: una seconda copia potrebbe aprire due volte.
 
 ## Se qualcosa non va
 
@@ -121,10 +158,22 @@ Per tutta la piattaforma: `deviceName`, `ffmpegPath`, `debug`.
 | `la targa ha rifiutato la chiamata (404 …)` | Aspetta uno squillo: il plugin impara la targa da lì. Oppure imposta `cameraTarget`. |
 | Suona e si vede, ma la porta non apre | Se il condominio ha più ingressi, prova `openCurrent` mentre squilla. Altrimenti imposta `doorTarget` e `doorCommand`. |
 | `accodato dal cloud, nessun dispositivo lo ha confermato` | Il comando è arrivato al cloud ma non alla targa: l'ID di destinazione è sbagliato. |
+| Il video si interrompe ogni 10 secondi circa e poi riprende | È la targa che chiude. Prova quanto dura la stessa vista nell'app View: se si ferma anche lì, dipende dall'impianto. |
+| Casa resta ferma sull'ultima immagine | Chiudi e riapri la videocamera. Se succede spesso, raccogli il log dettagliato. |
 | Il cancello non compare | L'impianto non ha fornito la rubrica (lo dice il log): aggiungilo in `actuators`. |
 | Video senza audio | Il log dice `manca libfdk_aac`: togli `ffmpegPath` e reinstalla il plugin. |
 
-Per una segnalazione attiva *Log dettagliato* e apri una [issue](https://github.com/promehh/homebridge-vimar-elvox/issues).
+Con *Log dettagliato* ogni apertura lascia una traccia con tempi monotoni in millisecondi: `v…` è una vista di Casa, `c…` una chiamata, `q…`
+uno squillo. Per capire dove va il tempo confronta queste righe della stessa vista:
+
+| Da → a | Chi ci mette tempo |
+|---|---|
+| `HomeKit start` → `INVITE inviato` | il plugin, compreso il riaggancio dell'altra targa |
+| `INVITE inviato` → `INVITE: 200` | cloud e targa |
+| `INVITE: 200` → `primo fotogramma chiave` | la targa |
+| `primo fotogramma chiave` → `primo video da ffmpeg` | ffmpeg |
+
+Per una segnalazione apri una [issue](https://github.com/promehh/homebridge-vimar-elvox/issues).
 
 ## Sicurezza e privacy
 
@@ -145,7 +194,11 @@ node test/smoke.ts
 ```
 
 `dist/` è nel repository perché il plugin si installa direttamente da GitHub: dopo ogni modifica esegui `npm run build` e includila nel
-commit (la CI lo controlla). I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e la targa; `test/smoke.ts` avvia Homebridge vero.
+commit (la CI lo controlla). I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e le targhe,
+`test/phone.ts` un iPhone; `test/panels.ts` prova la linea unica con due targhe; `test/smoke.ts` avvia Homebridge vero.
+
+Chi può usare la linea lo decide solo `src/vimar/line.ts`: le sessioni di Casa chiedono una targa e ricevono immagini o una chiusura, ognuna
+per nome.
 
 ## Riconoscimenti
 
