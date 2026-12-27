@@ -91,6 +91,7 @@ export class VimarElvoxPlatform {
         const uuid = hap.uuid.generate(`${PLUGIN_NAME}:doorbell:${account}`);
         const old = this.cached.get(uuid);
         const accessory = (c.bridged && old) || new this.api.platformAccessory(c.name, uuid, hap.Categories.VIDEO_DOORBELL);
+        accessory.displayName = c.name;
         accessory.context.account = account;
         setInfo(this.api, accessory, credentials.productCode ? `Tab ${credentials.productCode}` : 'Videocitofono Due Fili Plus', account);
         this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg, c, log));
@@ -142,6 +143,7 @@ export class VimarElvoxPlatform {
             const name = panel.name || `Targa ${panel.gid}`;
             const accessory = this.cached.get(uuid)
                 ?? new this.api.platformAccessory(name, uuid, hap.Categories.VIDEO_DOORBELL);
+            accessory.displayName = name;
             accessory.context.account = account;
             accessory.context.panel = panel.gid;
             setInfo(this.api, accessory, 'Videocitofono Due Fili Plus', panel.gid);
