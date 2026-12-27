@@ -14,10 +14,13 @@ export declare class StreamingDelegate implements CameraStreamingDelegate {
     private readonly phoneGoneMs;
     controller: CameraController;
     private readonly sessions;
+    private rangAt;
     constructor(api: API, plant: Plant, ffmpeg: FfmpegInfo | undefined, snapshots: Snapshots, log: SafeLog, 
     /** Doorbell shown here: '' = the main one, otherwise the id of the extra panel. */
     door?: string, phoneGoneMs?: number);
-    handleSnapshotRequest(_request: SnapshotRequest, callback: SnapshotRequestCallback): void;
+    /** The doorbell rings in Home from now: the log tells how long each step after it takes. */
+    rang(): void;
+    handleSnapshotRequest(request: SnapshotRequest, callback: SnapshotRequestCallback): void;
     prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): void;
     handleStreamRequest(request: StreamingRequest, callback: StreamRequestCallback): void;
     private start;

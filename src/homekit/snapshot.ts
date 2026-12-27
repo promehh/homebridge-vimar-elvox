@@ -72,6 +72,11 @@ export class Snapshots {
     });
   }
 
+  /** Where the picture get() gives now comes from, for the log. */
+  get origin(): string {
+    return this.last ? (this.live && this.fresh ? 'chiamata in corso' : 'chiamata precedente') : 'segnaposto';
+  }
+
   private wake(): void {
     this.waiters.splice(0).forEach((f) => f());
   }

@@ -6,7 +6,7 @@ import type { FfmpegInfo } from './ffmpeg.js';
 import { Snapshots } from './snapshot.js';
 import { StreamingDelegate } from './streaming.js';
 
-export const VERSION = '1.0.20';
+export const VERSION = '1.0.21';
 
 export function setInfo(api: API, accessory: PlatformAccessory, model: string, serial: string): void {
   const { Service, Characteristic } = api.hap;
@@ -123,6 +123,7 @@ export class Doorbell {
     plant.on('ring', (caller) => {
       // Each panel rings its own doorbell; unknown callers ring the main one.
       if (plant.doorOf(caller) === (c.panel ?? '')) {
+        this.streaming.rang();
         controller.ringDoorbell();
       }
     });
@@ -131,7 +132,9 @@ export class Doorbell {
     if (c.lock) {
       const lock = old ?? accessory.addService(Service.LockMechanism, c.doorName);
       lock.setCharacteristic(Characteristic.Name, c.doorName);
-      (accessory as unknown as { primaryService?: unknown }).primaryService = lock;
+      // Tells HomeKit that this lock belongs to this doorbell. The Doorbell stays the primary service,
+      // as in a video doorbell. After configureController(): only then are the services the published ones.
+      accessory.getService(Service.Doorbell)?.addLinkedService(lock);
       setupLock(api, lock, c.relockSeconds, () => (c.panel ? plant.openDoorFor(c.panel) : plant.openDoor()), log);
     } else if (old) {
       accessory.removeService(old);

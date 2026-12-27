@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.21
+
+- **Ogni campanello dichiara la propria serratura** come servizio collegato al campanello (la targa principale la sua, ogni altra targa quella
+  del suo attuatore). Prima erano solo sullo stesso accessorio. Tolto un vecchio tentativo di rendere primaria la serratura, che non aveva effetto.
+- **README corretto**: diceva che la serratura compare da sola nella schermata dello squillo. La mostra l'app Casa, come riquadro sotto il video,
+  e può servire *Mostra come riquadri separati*. Vedi *Aprire mentre suona*.
+- Log dettagliato: quando lo squillo è segnalato a HomeKit, quando Casa chiede l'istantanea e quando è pronta.
+
+Dopo l'aggiornamento basta riavviare il child bridge: Casa rilegge gli accessori da sola. Non serve rimuovere niente; stanze, nomi e automazioni restano.
+
+La posizione della serratura in Casa è da confermare sull'impianto reale.
+
 ## 1.0.20
 
 Video che non partiva in alta qualità, o che si bloccava dopo circa 3 secondi. Il cloud perde qualche pacchetto su cento, e il plugin reagiva male.

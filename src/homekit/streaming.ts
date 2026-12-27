@@ -72,6 +72,8 @@ export class StreamingDelegate implements CameraStreamingDelegate {
   controller!: CameraController;
   private readonly sessions = new Map<string, Session>();
 
+  private rangAt = -Infinity;
+
   constructor(
     private readonly api: API,
     private readonly plant: Plant,
@@ -83,8 +85,23 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     private readonly phoneGoneMs = PHONE_GONE_MS,
   ) {}
 
-  handleSnapshotRequest(_request: SnapshotRequest, callback: SnapshotRequestCallback): void {
-    this.snapshots.get().then((b) => callback(undefined, b), (e) => callback(e as Error));
+  /** The doorbell rings in Home from now: the log tells how long each step after it takes. */
+  rang(): void {
+    this.rangAt = performance.now();
+    this.plant.trace('squillo segnalato a HomeKit', { porta: this.door });
+  }
+
+  handleSnapshotRequest(request: SnapshotRequest, callback: SnapshotRequestCallback): void {
+    const asked = performance.now();
+    const ring = asked - this.rangAt < 60_000 ? this.rangAt : undefined;
+    const after = () => (ring === undefined ? undefined : Math.round(performance.now() - ring));
+    this.plant.trace('istantanea chiesta', { porta: this.door, formato: `${request.width}x${request.height}`, dopo_squillo: after() });
+    this.snapshots.get().then((b) => {
+      this.plant.trace('istantanea pronta', {
+        porta: this.door, origine: this.snapshots.origin, attesa: Math.round(performance.now() - asked), dopo_squillo: after(),
+      });
+      callback(undefined, b);
+    }, (e) => callback(e as Error));
   }
 
   prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): void {

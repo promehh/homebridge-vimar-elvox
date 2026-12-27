@@ -7,9 +7,8 @@ Scritto per il **Tab 7S Up 40517**, collegato al cloud Vimar come fa l'app **Vie
 for each entrance panel, two-way audio, door, gate and stair lights. It is a TypeScript port of the Home Assistant integration
 [ha-vimar-intercom](https://github.com/ha-vimar/ha-vimar-intercom).*
 
-> **Stato della 1.0.20.** Su un impianto reale con Tab 40517 e due targhe il plugin registra, squilla, chiama le targhe, passa dall'una
-> all'altra e aziona gli attuatori. Le correzioni al video della 1.0.20 (keyframe persi, attesa prima di richiamare) sono provate solo
-> con un cloud Vimar simulato che perde pacchetti come quello vero: la conferma sull'impianto reale deve ancora arrivare.
+> **Stato della 1.0.21.** Su un impianto reale con Tab 40517 e due targhe il plugin registra, squilla, mostra il video in circa 3 secondi, passa
+> da una targa all'altra e aziona gli attuatori. Resta da confermare lì la serratura nella schermata dello squillo.
 
 ## Cosa trovi in Casa
 
@@ -92,6 +91,16 @@ L'impianto dà a Homebridge **una sola linea**: si vede una targa per volta. Le 
    il 40517 di riferimento chiude una vista dopo circa 11 secondi, anche dall'app View, e subito dopo rifiuta ogni nuova chiamata. Vale
    fino a `maxViewSeconds`, e non se stavi parlando. Se la targa rifiuta ancora, la vista finisce. Si spegne con `resumeView`.
 
+## Aprire mentre suona
+
+Ogni campanello dichiara a HomeKit la propria serratura, ma dove mostrarla lo decide l'app Casa: il plugin non può mettere un pulsante sul video.
+Secondo chi l'ha provato con altri videocitofoni, la serratura compare come **riquadro sotto l'immagine**, nella notifica aperta e nella vista,
+anche qualche secondo dopo il video. Se non la vedi:
+
+1. In Casa apri le impostazioni della targa e attiva **Mostra come riquadri separati**. Finché serratura e video sono raggruppati in un solo
+   riquadro, la vista può non mostrarla.
+2. Sotto l'immagine Casa elenca gli accessori della **stessa stanza**: metti ogni targa in una stanza sua, con pochi altri accessori.
+
 ## Attuatori
 
 Porte, cancelli e luci vengono letti dalla rubrica. Per correggerne uno basta il suo **nome**, senza comando: per esempio le luci scale come
@@ -153,7 +162,7 @@ sono una richiesta: la targa può ignorarli.
   pausa di circa 8 secondi a immagine ferma.
 
 - Mentre guardi, la targa è occupata anche per gli altri appartamenti e per l'app View. Per questo la vista ha una durata massima.
-- Durante la vista normale Casa non mostra la serratura: compare nella schermata dello squillo. Per aprire usa il tasto dell'attuatore.
+- Casa non ha un pulsante "Apri" dedicato sul video: la serratura è un riquadro sotto l'immagine, vedi *Aprire mentre suona*.
 - Quando il plugin chiude una sessione, Casa non chiude la finestra: resta sull'ultima immagine e può riprovare da sola dopo circa
   30 secondi. Due telefoni aperti su targhe diverse possono quindi togliersi la linea a vicenda.
 - Uno squillo dalla stessa targa che il plugin sta chiamando in quell'istante viene ignorato, perché non si distingue da un'eco della
@@ -210,7 +219,8 @@ node test/smoke.ts
 
 `dist/` è nel repository perché il plugin si installa direttamente da GitHub: dopo ogni modifica esegui `npm run build` e includila nel
 commit (la CI lo controlla). I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e le targhe,
-`test/phone.ts` un iPhone; `test/panels.ts` prova la linea unica con due targhe; `test/media.ts` il video
+`test/phone.ts` un iPhone; `test/panels.ts` prova la linea unica con due targhe; `test/hap.test.ts` ciò che Casa legge
+di due campanelli in un Homebridge vero; `test/media.ts` il video
 con pacchetti persi, in ritardo e a raffiche; `test/smoke.ts` avvia Homebridge vero.
 
 Chi può usare la linea lo decide solo `src/vimar/line.ts`: le sessioni di Casa chiedono una targa e ricevono immagini o una chiusura, ognuna

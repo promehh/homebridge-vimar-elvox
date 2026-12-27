@@ -12,6 +12,8 @@ export declare class Snapshots {
     private readonly placeholder;
     constructor(ffmpeg: FfmpegInfo | undefined, log: SafeLog);
     attach(media: MediaSession): void;
+    /** Where the picture get() gives now comes from, for the log. */
+    get origin(): string;
     private wake;
     /** During a ring or a call waits a moment for the first picture: it is the one in the notification. */
     get(waitMs?: number): Promise<Buffer>;

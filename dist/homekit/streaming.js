@@ -40,6 +40,7 @@ export class StreamingDelegate {
     phoneGoneMs;
     controller;
     sessions = new Map();
+    rangAt = -Infinity;
     constructor(api, plant, ffmpeg, snapshots, log, 
     /** Doorbell shown here: '' = the main one, otherwise the id of the extra panel. */
     door = '', phoneGoneMs = PHONE_GONE_MS) {
@@ -51,8 +52,22 @@ export class StreamingDelegate {
         this.door = door;
         this.phoneGoneMs = phoneGoneMs;
     }
-    handleSnapshotRequest(_request, callback) {
-        this.snapshots.get().then((b) => callback(undefined, b), (e) => callback(e));
+    /** The doorbell rings in Home from now: the log tells how long each step after it takes. */
+    rang() {
+        this.rangAt = performance.now();
+        this.plant.trace('squillo segnalato a HomeKit', { porta: this.door });
+    }
+    handleSnapshotRequest(request, callback) {
+        const asked = performance.now();
+        const ring = asked - this.rangAt < 60_000 ? this.rangAt : undefined;
+        const after = () => (ring === undefined ? undefined : Math.round(performance.now() - ring));
+        this.plant.trace('istantanea chiesta', { porta: this.door, formato: `${request.width}x${request.height}`, dopo_squillo: after() });
+        this.snapshots.get().then((b) => {
+            this.plant.trace('istantanea pronta', {
+                porta: this.door, origine: this.snapshots.origin, attesa: Math.round(performance.now() - asked), dopo_squillo: after(),
+            });
+            callback(undefined, b);
+        }, (e) => callback(e));
     }
     prepareStream(request, callback) {
         void (async () => {
