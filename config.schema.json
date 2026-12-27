@@ -80,9 +80,19 @@
               "type": "boolean", "title": "Durante uno squillo apri l’ingresso che sta chiamando (OPEN_CURRENT)", "default": false,
               "description": "Per i condomini con più targhe dietro un gateway, dove l’app View apre solo durante la chiamata."
             },
+            "videoKbps": {
+              "type": "integer", "title": "Qualità video chiesta alla targa",
+              "oneOf": [
+                { "title": "256 kbit/s (consigliata)", "enum": [256] },
+                { "title": "512 kbit/s", "enum": [512] },
+                { "title": "1024 kbit/s", "enum": [1024] },
+                { "title": "2048 kbit/s", "enum": [2048] }
+              ],
+              "description": "Il cloud perde qualche pacchetto su cento: più alta è la qualità, più spesso l'immagine si rovina. Casa mostra comunque circa 300 kbit/s. Le targhe possono ignorare i valori intermedi."
+            },
             "highQuality": {
-              "type": "boolean", "title": "Chiedi alla targa il video ad alta qualità", "default": false,
-              "description": "Immagine più nitida, ma tramite il cloud può bloccarsi o arrivare in ritardo."
+              "type": "boolean", "title": "Alta qualità (vecchia impostazione)", "default": false,
+              "description": "Vale 2048 kbit/s, e solo se la qualità qui sopra non è scelta."
             },
             "bridged": {
               "type": "boolean", "title": "Campanello dentro il bridge", "default": false,
@@ -139,7 +149,7 @@
         {
           "type": "fieldset", "title": "Opzioni avanzate", "expandable": true, "expanded": false,
           "items": [
-            "plants[].answerOnView", "plants[].resumeView", "plants[].openCurrent", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
+            "plants[].answerOnView", "plants[].resumeView", "plants[].openCurrent", "plants[].videoKbps", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
             "plants[].cameraTarget", "plants[].doorTarget", "plants[].doorCommand", "plants[].statusTarget",
             "plants[].maxViewSeconds", "plants[].maxCallSeconds"
           ]

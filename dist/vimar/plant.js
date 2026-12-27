@@ -87,8 +87,9 @@ export class Plant extends EventEmitter {
         this.emit('ring', panel);
     }
     prepare(m, panel, incoming) {
-        // The two directions have different resolutions, hence different parameter sets.
-        const key = `${panel}:${incoming ? 'in' : 'out'}`;
+        // The two directions have different resolutions, hence different parameter sets,
+        // and so have the qualities we may ask for.
+        const key = `${panel}:${incoming ? 'in' : 'out'}:${this.o.videoKbps}`;
         const known = this.store.state.parameterSets?.[key];
         if (known) {
             m.seedParameterSets(Buffer.from(known[0], 'base64'), Buffer.from(known[1], 'base64'));

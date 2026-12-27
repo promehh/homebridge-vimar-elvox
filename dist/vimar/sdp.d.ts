@@ -5,6 +5,8 @@ export interface MediaLine {
     fmts: string[];
     secure: boolean;
     ip: string;
+    /** Where the peer takes RTCP. */
+    rtcpPort: number;
     rtpmap: Map<string, string>;
     fmtp: Map<string, string>;
     crypto?: {

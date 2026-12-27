@@ -11,7 +11,8 @@ export declare class FfmpegProcess {
     private readonly child;
     private stopped;
     private tail;
-    constructor(path: string, args: string[], label: string, log: SafeLog, onExit?: () => void);
+    constructor(path: string, args: string[], label: string, log: SafeLog, onExit?: () => void, 
+    /** Last words that are no trouble. */ expected?: RegExp);
     onData(f: (d: Buffer) => void): void;
     write(d: Buffer): void;
     end(d: string): void;

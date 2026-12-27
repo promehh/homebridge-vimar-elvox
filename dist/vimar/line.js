@@ -20,6 +20,11 @@ const ELSEWHERE_SETTLE = 15_000;
 const GRACE = 5000;
 /** A call that the panel ended sooner than this is not worth repeating. */
 const RESUME_MIN = 5000;
+/**
+ * A panel that has just hung up refuses a new call: measured on a 40517, 8 calls out of 8
+ * placed at once got 603 after 5.5 s, 25 out of 25 placed 5 s later or more were answered.
+ */
+const COOLDOWN = 6000;
 export class Line extends EventEmitter {
     sip;
     o;
@@ -34,6 +39,9 @@ export class Line extends EventEmitter {
     since = { door: '', at: 0 };
     elsewhereAt = -Infinity;
     grace;
+    /** Panel that has just hung up, and when it will take calls again. */
+    cooling = { door: '', until: -Infinity };
+    wait;
     limit;
     count = 0;
     running = false;
@@ -56,6 +64,7 @@ export class Line extends EventEmitter {
     }
     stop() {
         this.stopped = true;
+        clearTimeout(this.wait);
         clearTimeout(this.grace);
         clearTimeout(this.limit);
     }
@@ -214,6 +223,13 @@ export class Line extends EventEmitter {
             this.dirty = true;
             return;
         }
+        const cool = this.cooling.door === want ? this.cooling.until - performance.now() : 0;
+        if (cool > 0) {
+            this.trace('attendo che la targa accetti chiamate', { porta: want, ms: Math.round(cool) });
+            clearTimeout(this.wait);
+            this.wait = setTimeout(() => this.settle(), cool);
+            return;
+        }
         await this.dial(want);
         this.dirty = true;
     }
@@ -221,6 +237,8 @@ export class Line extends EventEmitter {
         const leg = { tag: `c${++this.count}`, door, talking: false, dropped: false };
         this.leg = leg;
         this.dialing = true;
+        const early = performance.now() < this.cooling.until;
+        this.cooling.until = -Infinity;
         const call = async (panel) => {
             this.log.info(`chiamo la targa ${panel}`);
             this.trace('chiamata', { chiamata: leg.tag, targa: panel });
@@ -248,7 +266,11 @@ export class Line extends EventEmitter {
             if (this.leg === leg) {
                 this.leg = undefined;
             }
-            if (!leg.dropped) {
+            if (!leg.dropped && early && e instanceof CallError && e.code === 603) {
+                // Another panel of the plant had just hung up: that was the cooldown, not a refusal.
+                this.trace('richiamo dopo il rifiuto', { porta: door });
+            }
+            else if (!leg.dropped) {
                 if (this.viewsOf(door).length) {
                     this.log.warn(`video non disponibile: ${errText(e)}`);
                 }
@@ -262,7 +284,7 @@ export class Line extends EventEmitter {
     adopt(leg, m) {
         leg.media = m;
         m.once('firstPacket', () => this.trace('primo RTP video dalla targa', { chiamata: leg.tag }));
-        m.once('picture', () => this.trace('primo fotogramma chiave', { chiamata: leg.tag }));
+        m.once('picture', (damaged) => this.trace(`primo fotogramma chiave${damaged ? ' (danneggiato)' : ''}`, { chiamata: leg.tag }));
         this.emit('media', m, leg.door);
         if (!leg.dropped) {
             this.viewsOf(leg.door).forEach((v) => v.attach(m, leg.tag));
@@ -289,18 +311,25 @@ export class Line extends EventEmitter {
         if (why === 'elsewhere') {
             this.busyElsewhere();
         }
+        if (why === 'remote') {
+            this.cooling = { door: leg.door, until: performance.now() + this.cooldown };
+        }
         if (why === 'hangup' || why === 'yielded') {
             return; // decided here: whoever decided has already dealt with the views
         }
         const resume = why === 'remote' && this.o.resumeView && !leg.talking && !leg.dropped
-            && Date.now() - call.startedAt >= (this.o.resumeMinMs ?? RESUME_MIN) && this.viewLeft() > 1000;
+            && Date.now() - call.startedAt >= (this.o.resumeMinMs ?? RESUME_MIN) && this.viewLeft() > this.cooldown + 2000;
         if (resume && this.viewsOf(leg.door).length) {
-            this.log.info('Casa sta ancora guardando: richiamo la targa');
+            this.log.info(`Casa sta ancora guardando: richiamo la targa fra ${Math.round(this.cooldown / 1000)} s`);
+            this.viewsOf(leg.door).forEach((v) => v.hold());
         }
         else {
             this.endViews(this.viewsOf(leg.door), why === 'remote' ? 'chiusa dalla targa' : `chiamata finita (${why})`);
         }
         this.settle();
+    }
+    get cooldown() {
+        return this.o.cooldownMs ?? COOLDOWN;
     }
     viewLeft() {
         return this.since.at + this.o.maxViewSeconds * 1000 - performance.now();

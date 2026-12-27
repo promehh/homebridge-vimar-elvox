@@ -7,9 +7,9 @@ Scritto per il **Tab 7S Up 40517**, collegato al cloud Vimar come fa l'app **Vie
 for each entrance panel, two-way audio, door, gate and stair lights. It is a TypeScript port of the Home Assistant integration
 [ha-vimar-intercom](https://github.com/ha-vimar/ha-vimar-intercom).*
 
-> **Stato della 1.0.19.** Su un impianto reale con Tab 40517 e due targhe, le versioni precedenti hanno registrato, squillato, chiamato
-> le targhe e azionato gli attuatori. La nuova gestione della linea (cambio targa e ripresa del video) è provata solo con un
-> cloud Vimar simulato: la conferma sull'impianto reale deve ancora arrivare.
+> **Stato della 1.0.20.** Su un impianto reale con Tab 40517 e due targhe il plugin registra, squilla, chiama le targhe, passa dall'una
+> all'altra e aziona gli attuatori. Le correzioni al video della 1.0.20 (keyframe persi, attesa prima di richiamare) sono provate solo
+> con un cloud Vimar simulato che perde pacchetti come quello vero: la conferma sull'impianto reale deve ancora arrivare.
 
 ## Cosa trovi in Casa
 
@@ -88,9 +88,9 @@ L'impianto dà a Homebridge **una sola linea**: si vede una targa per volta. Le 
    conversazione in corso invece non viene interrotta.
 2. **Tra due viste vince l'ultima aperta**, anche se è di un altro telefono: il plugin riaggancia la prima targa, aspetta la conferma e
    chiama la seconda. Se due persone guardano la **stessa** targa, condividono la chiamata.
-3. **Se la targa chiude mentre guardi**, il plugin la richiama e il video riprende nella stessa finestra dopo una breve pausa. Succede: sul
-   40517 di riferimento la targa chiude dopo circa 11 secondi. Vale fino a `maxViewSeconds`, e non se stavi parlando. Si spegne con
-   `resumeView`.
+3. **Se la targa chiude mentre guardi**, il plugin aspetta 6 secondi e la richiama; intanto in Casa resta l'ultima immagine. L'attesa serve:
+   il 40517 di riferimento chiude una vista dopo circa 11 secondi, anche dall'app View, e subito dopo rifiuta ogni nuova chiamata. Vale
+   fino a `maxViewSeconds`, e non se stavi parlando. Se la targa rifiuta ancora, la vista finisce. Si spegne con `resumeView`.
 
 ## Attuatori
 
@@ -109,7 +109,7 @@ Le serrature tornano "chiuse" dopo `relockSeconds`: l'impianto non comunica lo s
       "name": "Targa Esterna",
       "pairingQr": "TESTO_DEL_QR",
       "doorName": "Cancello Pedonale",
-      "highQuality": true,
+      "videoKbps": 256,
       "actuators": [
         { "name": "Luci Scale", "type": "switch", "onSeconds": 60 }
       ]
@@ -132,14 +132,25 @@ Le serrature tornano "chiuse" dopo `relockSeconds`: l'impianto non comunica lo s
 | `answerOnView` | `false` | Risponde appena apri il video durante uno squillo |
 | `resumeView` | `true` | Richiama la targa che chiude mentre stai guardando |
 | `openCurrent` | `false` | Durante uno squillo apre l'ingresso che chiama (`OPEN_CURRENT`), per i condomini con più targhe |
-| `highQuality` | `false` | Chiede alla targa 2 Mbit/s invece di 256 kbit/s: immagine molto più nitida, ma via cloud può bloccarsi. La qualità finale la decide comunque Casa, in base alla rete del telefono |
+| `videoKbps` | `256` | Banda chiesta alla targa: 256, 512, 1024 o 2048 kbit/s. Vedi *Quale qualità scegliere* |
+| `highQuality` | `false` | Vecchia impostazione: vale 2048, e solo senza `videoKbps` |
 | `bridged` | `false` | Mette il campanello principale dentro il bridge |
 | `cameraTarget`, `doorTarget`, `doorCommand`, `statusTarget` | automatico | ID e comandi dell'impianto, se il rilevamento non basta |
 | `maxViewSeconds`, `maxCallSeconds` | `120`, `300` | Durata massima della vista senza parlare (riprese comprese) e di una chiamata |
 
 Per tutta la piattaforma: `deviceName`, `ffmpegPath`, `debug`.
 
+### Quale qualità scegliere
+
+Il cloud Vimar perde qualche pacchetto su cento (2–4, misurati su un 40517 dal progetto Home Assistant). A 2048 kbit/s un'immagine completa
+occupa decine di pacchetti e quasi sempre ne manca uno: il video parte e continua, ma con zone rovinate fino all'immagine completa successiva, 3
+secondi dopo. A 256 succede molto meno. Casa chiede comunque circa 300 kbit/s, quindi oltre quel valore il guadagno è piccolo. I valori intermedi
+sono una richiesta: la targa può ignorarli.
+
 ## Limiti noti
+
+- Una vista dura quanto decide la targa: sul 40517 di riferimento circa 11 secondi, come nell'app View. Il plugin può solo richiamare, con una
+  pausa di circa 8 secondi a immagine ferma.
 
 - Mentre guardi, la targa è occupata anche per gli altri appartamenti e per l'app View. Per questo la vista ha una durata massima.
 - Durante la vista normale Casa non mostra la serratura: compare nella schermata dello squillo. Per aprire usa il tasto dell'attuatore.
@@ -158,7 +169,7 @@ Per tutta la piattaforma: `deviceName`, `ffmpegPath`, `debug`.
 | `la targa ha rifiutato la chiamata (404 …)` | Aspetta uno squillo: il plugin impara la targa da lì. Oppure imposta `cameraTarget`. |
 | Suona e si vede, ma la porta non apre | Se il condominio ha più ingressi, prova `openCurrent` mentre squilla. Altrimenti imposta `doorTarget` e `doorCommand`. |
 | `accodato dal cloud, nessun dispositivo lo ha confermato` | Il comando è arrivato al cloud ma non alla targa: l'ID di destinazione è sbagliato. |
-| Il video si interrompe ogni 10 secondi circa e poi riprende | È la targa che chiude. Prova quanto dura la stessa vista nell'app View: se si ferma anche lì, dipende dall'impianto. |
+| Il video si interrompe ogni 10 secondi circa e poi riprende | È la targa che chiude, vedi *Limiti noti*. |
 | Casa resta ferma sull'ultima immagine | Chiudi e riapri la videocamera. Se succede spesso, raccogli il log dettagliato. |
 | Il cancello non compare | L'impianto non ha fornito la rubrica (lo dice il log): aggiungilo in `actuators`. |
 | Video senza audio | Il log dice `manca libfdk_aac`: togli `ffmpegPath` e reinstalla il plugin. |
@@ -172,6 +183,10 @@ uno squillo. Per capire dove va il tempo confronta queste righe della stessa vis
 | `INVITE inviato` → `INVITE: 200` | cloud e targa |
 | `INVITE: 200` → `primo fotogramma chiave` | la targa |
 | `primo fotogramma chiave` → `primo video da ffmpeg` | ffmpeg |
+
+Alla fine di ogni chiamata la riga `fine chiamata` dice com'è arrivato il video: pacchetti persi, keyframe interi, danneggiati (`!`) o senza inizio
+(`?`) con il loro momento, formato dell'immagine. Se in Casa l'immagine è ferma, guarda le righe `ffmpeg`: se i `fotogrammi` continuano a
+crescere il plugin sta inviando, se compare `ffmpeg fermo` no.
 
 Per una segnalazione apri una [issue](https://github.com/promehh/homebridge-vimar-elvox/issues).
 
@@ -195,7 +210,8 @@ node test/smoke.ts
 
 `dist/` è nel repository perché il plugin si installa direttamente da GitHub: dopo ogni modifica esegui `npm run build` e includila nel
 commit (la CI lo controlla). I test richiedono `openssl` e `ffmpeg`. `test/cloud.ts` simula il cloud Vimar e le targhe,
-`test/phone.ts` un iPhone; `test/panels.ts` prova la linea unica con due targhe; `test/smoke.ts` avvia Homebridge vero.
+`test/phone.ts` un iPhone; `test/panels.ts` prova la linea unica con due targhe; `test/media.ts` il video
+con pacchetti persi, in ritardo e a raffiche; `test/smoke.ts` avvia Homebridge vero.
 
 Chi può usare la linea lo decide solo `src/vimar/line.ts`: le sessioni di Casa chiedono una targa e ricevono immagini o una chiusura, ognuna
 per nome.

@@ -24,8 +24,9 @@ export class Snapshots {
         this.live = media;
         this.fresh = false;
         // Only the keyframes are fed to it: about one decoded picture every 3 s.
+        // The fine time base: two pictures in the same 40 ms would end the encoder with an error.
         const ff = new FfmpegProcess(this.ffmpeg.path, [
-            ...H264_INPUT, '-an', '-fps_mode', 'passthrough', '-c:v', 'mjpeg', '-q:v', '4', '-pix_fmt', 'yuvj420p',
+            ...H264_INPUT, '-an', '-fps_mode', 'passthrough', '-enc_time_base', '1:1000000', '-c:v', 'mjpeg', '-q:v', '4', '-pix_fmt', 'yuvj420p',
             '-flush_packets', '1', '-f', 'image2pipe', 'pipe:1',
         ], 'istantanee', this.log);
         let buf = Buffer.alloc(0);
@@ -44,9 +45,12 @@ export class Snapshots {
             }
         });
         let key = [];
-        const feed = (d) => {
+        const feed = (d, damaged = false) => {
             const type = d[4] & 0x1f;
-            if (type === 7) {
+            if (damaged && this.fresh) {
+                key = []; // a good picture of this call is better
+            }
+            else if (type === 7) {
                 key = [d];
             }
             else if (key.length && type === 5) {
@@ -60,7 +64,7 @@ export class Snapshots {
                 setTimeout(() => ff.write(picture), 40);
             }
         };
-        media.replay().forEach(feed);
+        media.replay().forEach((d) => feed(d));
         media.on('h264', feed);
         media.on('close', () => {
             ff.stop();

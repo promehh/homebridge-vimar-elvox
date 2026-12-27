@@ -1,7 +1,7 @@
 import { errText } from '../vimar/redact.js';
 import { Snapshots } from './snapshot.js';
 import { StreamingDelegate } from './streaming.js';
-export const VERSION = '1.0.19';
+export const VERSION = '1.0.20';
 export function setInfo(api, accessory, model, serial) {
     const { Service, Characteristic } = api.hap;
     accessory.getService(Service.AccessoryInformation)

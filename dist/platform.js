@@ -84,7 +84,7 @@ export class VimarElvoxPlatform {
         const { hap } = this.api;
         const device = typeof this.config.deviceName === 'string' ? this.config.deviceName.replace(/[^\x20-\x7e]/g, '').trim() : '';
         const plant = new Plant({
-            ...c, credentials, deviceName: device || 'Homebridge', videoKbps: c.highQuality ? 2048 : 256,
+            ...c, credentials, deviceName: device || 'Homebridge',
             storageDir: join(this.api.user.storagePath(), 'vimar-elvox'),
         }, log);
         this.plants.push(plant);

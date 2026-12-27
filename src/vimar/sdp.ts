@@ -9,6 +9,8 @@ export interface MediaLine {
   fmts: string[];
   secure: boolean;
   ip: string;
+  /** Where the peer takes RTCP. */
+  rtcpPort: number;
   rtpmap: Map<string, string>;
   fmtp: Map<string, string>;
   crypto?: { tag: string; suite: string; key: string };
@@ -48,7 +50,7 @@ export function parseSdp(text: string): Sdp {
     } else if (line.startsWith('m=')) {
       const [media, port, proto = '', ...fmts] = line.slice(2).split(/\s+/);
       cur = {
-        media, port: Number.parseInt(port, 10) || 0, proto, fmts, ip: '',
+        media, port: Number.parseInt(port, 10) || 0, proto, fmts, ip: '', rtcpPort: (Number.parseInt(port, 10) || 0) + 1,
         secure: proto.toUpperCase().includes('SAVP'), rtpmap: new Map(), fmtp: new Map(),
       };
       sdp.lines.push(cur);
@@ -57,6 +59,8 @@ export function parseSdp(text: string): Sdp {
       } else if (media === 'video' && !sdp.video) {
         sdp.video = cur;
       }
+    } else if (cur && /^a=rtcp:\d+/.test(line)) {
+      cur.rtcpPort = Number.parseInt(line.slice(7), 10);
     } else if (cur && line.startsWith('a=rtpmap:')) {
       const [pt, ...codec] = line.slice(9).split(/\s+/);
       cur.rtpmap.set(pt, codec.join(' '));

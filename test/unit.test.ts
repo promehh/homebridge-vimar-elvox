@@ -8,13 +8,16 @@ import { test } from 'node:test';
 import { readPlants } from '../dist/config.js';
 import { DigestAuth, parseChallenge } from '../dist/vimar/digest.js';
 import { alawToUlaw, pcmToUlaw, ulawToAlaw } from '../dist/vimar/g711.js';
+import { frameNum, readSps } from '../dist/vimar/h264.js';
 import { parseInitStatus, parsePhonebook, phonebookPath } from '../dist/vimar/phonebook.js';
 import { credentialsFromQr, decodeQr } from '../dist/vimar/qr.js';
 import { Redactor } from '../dist/vimar/redact.js';
+import { buildRtcp } from '../dist/vimar/rtcp.js';
 import { H264Depacketizer, ReorderBuffer } from '../dist/vimar/rtp.js';
 import { buildSdp, parseSdp, usable } from '../dist/vimar/sdp.js';
 import { SipMessage, splitStream, tagOf, uriOf } from '../dist/vimar/sipMessage.js';
 import { SrtpContext } from '../dist/vimar/srtp.js';
+import { testClip } from './clip.ts';
 import { DOMAIN, PASSWORD, USER, makeQr } from './cloud.ts';
 
 test('QR: the cloud domain wins over 127.0.0.1', () => {
@@ -124,9 +127,8 @@ test('RTP: reordering, losses and FU-A with a hole', async () => {
     return b;
   };
   [65534, 0, 65535, 1, 3, 3, 2, 40000, 6, 5].forEach((s) => buf.push(pkt(s)));
-  assert.deepEqual(out, ['65534', '65535', '0', '1', '2', '3']);
-  await new Promise((r) => setTimeout(r, 40));
-  assert.deepEqual(out.slice(6), ['5!', '6']);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(out, ['65534', '65535', '0', '1', '2', '3', '5!', '6']);
 
   const nals: Buffer[] = [];
   const d = new H264Depacketizer((n) => nals.push(n));
@@ -137,7 +139,7 @@ test('RTP: reordering, losses and FU-A with a hole', async () => {
   d.push(fu(0x80, 1), false);
   d.push(fu(0x40, 3), true);
   d.push(Buffer.from([24, 0, 2, 0x67, 9, 0, 1, 0x68, 0]), false);
-  assert.deepEqual(nals.map((n) => n.toString('hex')), ['65010203', '6709', '68']);
+  assert.deepEqual(nals.map((n) => n.toString('hex')), ['65010203', '6501', '6709', '68']);
 });
 
 test('G.711', () => {
@@ -184,7 +186,9 @@ test('config: defaults and bad values', () => {
   const warned: string[] = [];
   const [p] = readPlants({ platform: 'x', plants: [{ name: 'Condominio', cameraTarget: '55x', maxViewSeconds: 9999,
     actuators: [{ name: 'Cancello', command: 'OPEN_1', target: 55002 }, { name: 'rotto', command: 'a\r\nb' }] }] }, (m) => warned.push(m));
-  assert.deepEqual([p.cameraTarget, p.maxViewSeconds, p.lock, p.bridged, p.importPhonebook, p.resumeView], ['', 300, true, false, true, true]);
+  assert.deepEqual([p.cameraTarget, p.maxViewSeconds, p.lock, p.bridged, p.importPhonebook, p.resumeView, p.videoKbps], ['', 300, true, false, true, true, 256]);
+  const kbps = (x: object) => readPlants({ platform: 'x', plants: [x] }, () => undefined)[0].videoKbps;
+  assert.deepEqual([{ highQuality: true }, { highQuality: true, videoKbps: 512 }, { videoKbps: 999 }].map(kbps), [2048, 512, 256]);
   assert.deepEqual(p.actuators, [{ name: 'Cancello', command: 'OPEN_1', target: '55002', kind: 'lock', onSeconds: 1 }]);
   assert.equal(warned.length, 2);
   assert.deepEqual(readPlants({ platform: 'x' }, () => undefined), []);
@@ -197,4 +201,57 @@ test('versions agree', () => {
   assert.ok(readFileSync('CHANGELOG.md', 'utf8').includes(`## ${pkg.version}`));
   assert.ok(readFileSync('dist/homekit/accessories.js', 'utf8').includes(`'${pkg.version}'`));
   assert.ok(JSON.parse(readFileSync('config.schema.json', 'utf8')));
+});
+
+test('RTP: losses in a row cost one wait, and the first packet need not come first', async () => {
+  const out: string[] = [];
+  const b = new ReorderBuffer(100, (p, gap) => out.push(`${p.readUInt16BE(2)}${gap ? '!' : ''}`));
+  const push = (...seqs: number[]) => seqs.forEach((s) => {
+    const p = Buffer.alloc(13);
+    p.writeUInt16BE(s, 2);
+    b.push(p);
+  });
+  push(3, 1, 2);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(out, ['1', '2', '3']);
+  const asked: number[] = [];
+  b.missing = (s) => asked.push(...s);
+  push(5, 7, 9, 11, 13);
+  await new Promise((r) => setTimeout(r, 160));
+  assert.deepEqual(out.slice(3), ['5!', '7!', '9!', '11!', '13!']);
+  assert.deepEqual([b.lost, asked.sort((x, y) => x - y)], [5, [4, 6, 8, 10, 12]]);
+  b.reset();
+});
+
+test('H.264: a cut NAL is given up to the hole, once; one without its start is reported', () => {
+  const got: string[] = [];
+  const d = new H264Depacketizer((n, bad) => got.push(`${n.toString('hex')}${bad ? '!' : ''}`), (t) => got.push(`?${t}`));
+  const fu = (type: number, start: number, end: number, x: number) => Buffer.from([0x7c, type | (start << 7) | (end << 6), x]);
+  d.push(fu(5, 1, 0, 1), false);
+  d.push(fu(5, 0, 0, 2), false);
+  d.push(fu(5, 0, 0, 4), true);
+  d.push(fu(5, 0, 1, 6), true);
+  d.push(Buffer.from([0x61, 9]), false);
+  d.push(fu(5, 0, 0, 2), true);
+  d.push(fu(5, 0, 1, 3), false);
+  assert.deepEqual(got, ['650102!', '6109', '?5']);
+});
+
+test('H.264: SPS and frame_num as the panels write them', () => {
+  const pics = testClip();
+  const info = readSps(pics[0][0]);
+  assert.deepEqual(info, { text: '320x240 profilo 66 livello 1.3 poc 2 frame_num 8 bit senza VUI', frameNumBits: 8 });
+  assert.deepEqual([1, 2, 44, 46].map((i) => frameNum(pics[i].at(-1)!, 8)), [1, 2, 44, 1]);
+});
+
+test('RTCP: report, keyframe request and lost packets, in SRTCP', () => {
+  const plain = buildRtcp(1, 2, { top: 0x10005, lost: 3, fraction: 25 }, { pli: true, nack: [7, 5, 40] });
+  assert.equal(plain.toString('hex'), '81c90007' + '00000001' + '00000002' + '19000003' + '00010005' + '000000000000000000000000'
+    + '81ca0002' + '00000001' + '01016800' + '81ce0002' + '00000001' + '00000002' + '81cd0004' + '00000001' + '00000002' + '00050002' + '00280000');
+  const key = Buffer.alloc(30, 7).toString('base64');
+  const [tx, rx] = [new SrtpContext(key), new SrtpContext(key)];
+  const secure = tx.protectRtcp(plain);
+  assert.deepEqual(rx.unprotectRtcp(secure), plain);
+  secure[20] ^= 1;
+  assert.equal(rx.unprotectRtcp(secure), null);
 });

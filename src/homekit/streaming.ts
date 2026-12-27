@@ -4,8 +4,8 @@ import type {
   API, CameraController, CameraStreamingDelegate, PrepareStreamCallback, PrepareStreamRequest, SnapshotRequest,
   SnapshotRequestCallback, StartStreamRequest, StreamingRequest, StreamRequestCallback,
 } from 'homebridge';
-import { pcmToUlaw, rms } from '../vimar/g711.js';
-import type { MediaSession } from '../vimar/media.js';
+import { ULAW_SILENCE, pcmToUlaw, rms } from '../vimar/g711.js';
+import { AUD, type MediaSession } from '../vimar/media.js';
 import type { View } from '../vimar/line.js';
 import type { Plant } from '../vimar/plant.js';
 import type { SafeLog } from '../vimar/redact.js';
@@ -40,6 +40,9 @@ interface Session {
   /** First media given to this session. */
   attachedAt?: number;
   detach?: () => void;
+  /** Last keyframe given to ffmpeg, with its parameter sets. */
+  key: Buffer[];
+  holding?: NodeJS.Timeout;
   watchdog?: NodeJS.Timeout;
   lastSeen: number;
   /** The phone has sent its first RTCP. */
@@ -93,10 +96,11 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       const tag = `v${++count}`;
       const now = performance.now();
       const s: Session = {
-        request, rtcp, audioReturnPort, videoSsrc: generate(), audioSsrc: generate(), lastSeen: now, preparedAt: now, startedAt: 0,
+        request, rtcp, audioReturnPort, videoSsrc: generate(), audioSsrc: generate(), lastSeen: now, preparedAt: now, startedAt: 0, key: [],
         view: {
           tag, door: this.door,
           attach: (m, call) => this.attach(s, m, call),
+          hold: () => this.hold(s),
           end: (reason) => this.close(id, reason),
         },
       };
@@ -162,7 +166,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       '-b:v', `${video.max_bit_rate}k`, '-maxrate', `${video.max_bit_rate}k`, '-bufsize', `${video.max_bit_rate * 2}k`,
       '-payload_type', String(video.pt), '-ssrc', String(s.videoSsrc), '-f', 'rtp', ...srtp(s.request.video, Math.min(video.mtu, 1316)),
     ], 'video', this.log, failed);
-    this.reportFirstPicture(s);
+    this.reportOutput(s);
 
     if (this.ffmpeg.audio) {
       s.audio = new FfmpegProcess(this.ffmpeg.path, [
@@ -187,27 +191,60 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     this.plant.line.open(s.view);
   }
 
-  /** ffmpeg tells how many pictures it has sent: the first report above zero closes the timeline of the opening. */
-  private reportFirstPicture(s: Session): void {
-    let done = false;
+  /**
+   * ffmpeg tells four times a second how many pictures it has sent. The first report above
+   * zero closes the timeline of the opening; then one line every 2 s, and one when it stops:
+   * a picture frozen in Home while the count goes on is not ffmpeg's doing.
+   */
+  private reportOutput(s: Session): void {
+    let text = '';
+    let seen = 0;
+    let changed = 0;
+    let told = 0;
+    let stuck = false;
     s.video!.onData((d) => {
-      if (!done && /^frame=\s*[1-9]/m.test(d.toString())) {
-        done = true;
-        const now = performance.now();
-        this.plant.trace('primo video da ffmpeg', {
-          vista: s.view.tag, dopo_start: Math.round(now - s.startedAt), dopo_attach: Math.round(now - (s.attachedAt ?? now)),
-        });
+      text = (text + d.toString()).slice(-2000);
+      const at = text.lastIndexOf('progress=');
+      const frames = Number(/.*^frame=\s*(\d+)/ms.exec(text.slice(0, Math.max(at, 0)))?.[1] ?? 0);
+      const now = performance.now();
+      const fields = { vista: s.view.tag, fotogrammi: frames, dopo_start: Math.round(now - s.startedAt) };
+      if (frames > seen) {
+        if (!seen) {
+          this.plant.trace('primo video da ffmpeg', { ...fields, dopo_attach: Math.round(now - (s.attachedAt ?? now)) });
+          told = now;
+        } else if (stuck) {
+          this.plant.trace('ffmpeg riprende', { ...fields, fermo_ms: Math.round(now - changed) });
+          told = now;
+        } else if (now - told >= 2000) {
+          this.plant.trace('ffmpeg', fields);
+          told = now;
+        }
+        stuck = false;
+        seen = frames;
+        changed = now;
+      } else if (seen && !stuck && now - changed > 700) {
+        stuck = true;
+        this.plant.trace('ffmpeg fermo', fields);
       }
     });
   }
 
+  /** ffmpeg gives up after 20 s in which the phone sends no sound: it starts again, or Talk would be dead from then on. */
   private startTalk(s: Session, pt: number, key: string, v6: boolean): void {
     const ip = v6 ? 'IP6 ::' : 'IP4 0.0.0.0';
+    const started = performance.now();
     const talk = new FfmpegProcess(this.ffmpeg!.path, [
       '-protocol_whitelist', 'pipe,udp,rtp,crypto,data', '-fflags', 'nobuffer', '-flags', 'low_delay',
       '-probesize', '32', '-analyzeduration', '0', '-c:a', 'libfdk_aac', '-f', 'sdp', '-i', 'pipe:0',
       '-map', '0:a:0', '-ar', '8000', '-ac', '1', '-flush_packets', '1', '-f', 's16le', 'pipe:1',
-    ], 'voce', this.log);
+    ], 'voce', this.log, () => {
+      // Not at once: should it fail for another reason, it must not start over and over.
+      setTimeout(() => {
+        if (s.talk === talk && this.sessions.get(s.request.sessionID) === s) {
+          this.startTalk(s, pt, key, v6);
+        }
+      }, performance.now() - started < 5000 ? 5000 : 0);
+    }, /timed out/i);
     talk.end([
       'v=0', `o=- 0 0 IN ${ip}`, 's=Talk', `c=IN ${ip}`, 't=0 0',
       `m=audio ${s.audioReturnPort} RTP/SAVP ${pt}`, 'a=rtcp-mux', `a=rtpmap:${pt} MPEG4-GENERIC/16000/1`,
@@ -235,10 +272,19 @@ export class StreamingDelegate implements CameraStreamingDelegate {
       return;
     }
     s.detach?.();
+    clearInterval(s.holding);
     s.attached = media;
     s.attachedAt ??= performance.now();
     const { video, audio } = s;
-    const onVideo = (d: Buffer) => video.write(d);
+    const onVideo = (d: Buffer) => {
+      const type = d[4] & 0x1f;
+      if (type === 7) {
+        s.key = [d];
+      } else if (type === 5) {
+        s.key.push(d);
+      }
+      video.write(d);
+    };
     const onAudio = (d: Buffer) => audio?.write(d);
     const replay = media.replay();
     this.plant.trace('media collegato a ffmpeg', { vista: s.view.tag, chiamata: call, replay: replay.length });
@@ -251,6 +297,29 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     };
   }
 
+  /**
+   * Between two calls the phone keeps getting the last keyframe, and silence: with nothing
+   * coming Home would show its spinner, and the sound would be late by the length of the pause.
+   */
+  private hold(s: Session): void {
+    s.detach?.();
+    s.detach = undefined;
+    clearInterval(s.holding);
+    const from = performance.now();
+    let sent = 0;
+    let shown = from;
+    s.holding = setInterval(() => {
+      const now = performance.now();
+      const due = Math.floor(now - from) * 8; // PCMU, 8 bytes per ms
+      s.audio?.write(Buffer.alloc(due - sent, ULAW_SILENCE));
+      sent = due;
+      if (now - shown >= 1000 && s.key.length > 1) {
+        shown = now;
+        s.video?.write(Buffer.concat([...s.key, AUD]));
+      }
+    }, 100);
+  }
+
   /** `reason`: the plugin ends the session. Without it, Home did. */
   private close(id: string, reason = ''): void {
     const s = this.sessions.get(id);
@@ -259,6 +328,7 @@ export class StreamingDelegate implements CameraStreamingDelegate {
     }
     this.sessions.delete(id);
     clearInterval(s.watchdog);
+    clearInterval(s.holding);
     clearTimeout(s.unused);
     this.plant.trace(reason ? 'force-stop' : 'HomeKit stop', {
       vista: s.view.tag, motivo: reason, durata: s.startedAt ? Math.round(performance.now() - s.startedAt) : undefined,

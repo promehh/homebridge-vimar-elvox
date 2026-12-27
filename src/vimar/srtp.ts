@@ -45,6 +45,8 @@ export class SrtpContext {
   private readonly salt: Buffer;
   private readonly tx = new Map<number, number>();
   private readonly rx = new Map<number, RxState>();
+  private readonly rtcp: { cipherKey: Buffer; authKey: Buffer; salt: Buffer };
+  private rtcpIndex = 0;
 
   constructor(keyB64: string, suite = 'AES_CM_128_HMAC_SHA1_80') {
     const tag = SUITES[suite];
@@ -58,6 +60,7 @@ export class SrtpContext {
     this.cipherKey = kdf(master, salt, 0, 16);
     this.authKey = kdf(master, salt, 1, 20);
     this.salt = kdf(master, salt, 2, 14);
+    this.rtcp = { cipherKey: kdf(master, salt, 3, 16), authKey: kdf(master, salt, 4, 20), salt: kdf(master, salt, 5, 14) };
   }
 
   private tag(packet: Buffer, roc: number): Buffer {
@@ -66,14 +69,14 @@ export class SrtpContext {
     return createHmac('sha1', this.authKey).update(packet).update(r).digest().subarray(0, this.tagLen);
   }
 
-  private crypt(ssrc: number, index: number, data: Buffer): Buffer {
+  private crypt(ssrc: number, index: number, data: Buffer, salt = this.salt, key = this.cipherKey): Buffer {
     const iv = Buffer.alloc(16);
-    this.salt.copy(iv);
+    salt.copy(iv);
     iv.writeUInt32BE((iv.readUInt32BE(4) ^ ssrc) >>> 0, 4);
     // 48-bit index at bytes 8..13
     iv.writeUInt16BE(iv.readUInt16BE(8) ^ Math.floor(index / 0x100000000), 8);
     iv.writeUInt32BE((iv.readUInt32BE(10) ^ (index >>> 0)) >>> 0, 10);
-    return aesCm(this.cipherKey, iv, data);
+    return aesCm(key, iv, data);
   }
 
   /** Index nearest to the last good one of the stream (RFC 3711 3.3.1). */
@@ -102,6 +105,31 @@ export class SrtpContext {
     }
     const body = Buffer.concat([rtp.subarray(0, hdr), this.crypt(ssrc, idx, rtp.subarray(hdr))]);
     return Buffer.concat([body, this.tag(body, Math.floor(idx / 65536))]);
+  }
+
+  /** SRTCP (RFC 3711 3.4). Its authentication tag is 80 bits long with both suites. */
+  protectRtcp(rtcp: Buffer): Buffer {
+    const index = ++this.rtcpIndex;
+    const e = Buffer.alloc(4);
+    e.writeUInt32BE((0x80000000 | index) >>> 0);
+    const k = this.rtcp;
+    const body = Buffer.concat([rtcp.subarray(0, 8), this.crypt(rtcp.readUInt32BE(4), index, rtcp.subarray(8), k.salt, k.cipherKey), e]);
+    return Buffer.concat([body, createHmac('sha1', k.authKey).update(body).digest().subarray(0, 10)]);
+  }
+
+  /** Plain RTCP, or null when it does not authenticate. */
+  unprotectRtcp(srtcp: Buffer): Buffer | null {
+    if (srtcp.length < 8 + 14) {
+      return null;
+    }
+    const k = this.rtcp;
+    const body = srtcp.subarray(0, -10);
+    if (!timingSafeEqual(createHmac('sha1', k.authKey).update(body).digest().subarray(0, 10), srtcp.subarray(-10))) {
+      return null;
+    }
+    const e = body.readUInt32BE(body.length - 4);
+    const data = body.subarray(8, -4);
+    return Buffer.concat([body.subarray(0, 8), e >>> 31 ? this.crypt(body.readUInt32BE(4), e & 0x7fffffff, data, k.salt, k.cipherKey) : data]);
   }
 
   /** Plain RTP, or null when the packet does not authenticate or is a replay. */

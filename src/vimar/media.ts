@@ -3,6 +3,8 @@ import { createSocket, type Socket } from 'node:dgram';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { ALAW_SILENCE, ULAW_SILENCE, alawToUlaw, ulawToAlaw } from './g711.js';
+import { type SpsInfo, frameNum, readSps } from './h264.js';
+import { type Feedback, buildRtcp } from './rtcp.js';
 import { H264Depacketizer, ReorderBuffer } from './rtp.js';
 import { type LocalLine, type LocalSdp, type MediaLine, type Sdp, spropNals, usable } from './sdp.js';
 import { SrtpContext, rtpHeaderLength } from './srtp.js';
@@ -13,13 +15,22 @@ const FRAME_MS = 20;
 const TX_MAX = FRAME * 15;
 const RX_MAX = FRAME * 15;
 const GOP_MAX_BYTES = 3_000_000;
+/** Reception report to the panel. */
+const REPORT_MS = 2000;
+/** A keyframe is asked for when none came this long after the first packet, and then at most this often. */
+const PLI_FIRST_MS = 700;
+const PLI_EVERY_MS = 1000;
+/** The relay reorders by up to 34 ms: what is missing after this is worth asking for. */
+const NACK_AFTER_MS = 40;
+/** The previous keyframe stands in for a damaged one while it is this fresh: one group of pictures. */
+const STAND_IN_MS = 4500;
 const START_CODE = Buffer.from([0, 0, 0, 1]);
 /** An access unit delimiter after each picture lets the decoder start on it without waiting for the next. */
 export const AUD = Buffer.from([0, 0, 0, 1, 9, 0xf0]);
 
 interface Line {
   socket: Socket;
-  remote?: { ip: string; port: number };
+  remote?: { ip: string; port: number; rtcpPort: number };
   rx?: SrtpContext;
   tx?: SrtpContext;
   secure: boolean;
@@ -28,14 +39,14 @@ interface Line {
 }
 
 export interface MediaEvents {
-  /** H.264 Annex B bytes. */
-  h264: [Buffer];
+  /** H.264 Annex B bytes, and whether they are part of a damaged keyframe or stand in for one. */
+  h264: [Buffer, boolean];
   /** 20 ms of PCMU from the panel, always at an even pace (silence when nothing comes). */
   audio: [Buffer];
   /** First video packet of the call. */
   firstPacket: [];
-  /** First decodable picture of the call. */
-  picture: [];
+  /** First decodable picture of the call, and whether it is damaged. */
+  picture: [boolean];
   /** New parameter sets of this panel. */
   parameterSets: [Buffer, Buffer];
   close: [];
@@ -78,6 +89,28 @@ export class MediaSession extends EventEmitter<MediaEvents> {
   private gop: Buffer[] = [];
   private gopBytes = 0;
   private idrOpen = false;
+  /** Keyframe that came before its parameter sets. */
+  private early: [Buffer, boolean][] = [];
+  /** Last keyframe received whole, one buffer per slice. */
+  private whole: { at: number; nals: Buffer[] } = { at: -Infinity, nals: [] };
+  private firstVideoAt = 0;
+  private readonly nals = { idr: 0, damagedIdr: 0, lostIdr: 0, p: 0, damagedP: 0, sps: 0, pps: 0, other: 0 };
+  /** When each keyframe came (ms since the first packet), '!' for a damaged one. */
+  private readonly keyTimes: string[] = [];
+  private spsInfo?: SpsInfo;
+  private lastFrameNum = 0;
+  /** `videoIn.lost` at the last picture. */
+  private lostBefore = 0;
+  private videoSsrc = 0;
+  private videoTop = 0;
+  private reported = { top: 0, lost: 0 };
+  private report?: NodeJS.Timeout;
+  private pliAt = -Infinity;
+  private asked = { pli: 0, nack: 0, back: 0 };
+  private readonly nacked = new Set<number>();
+  private readonly absent = new Set<number>();
+  private nackTimer?: NodeJS.Timeout;
+  private rtcpHeard = 0;
   private readonly videoIn = new ReorderBuffer(300, (p, gap) => {
     this.depay.push(this.payload(p), gap);
     if (p[1] & 0x80) {
@@ -88,13 +121,21 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     }
   });
   private readonly audioIn = new ReorderBuffer(60, (p) => this.onAudio(p));
-  private readonly depay = new H264Depacketizer((n) => this.onNal(n));
+  private readonly depay = new H264Depacketizer((n, damaged) => this.onNal(n, damaged), (type) => {
+    if (type === 5) {
+      this.nals.lostIdr++;
+      this.lastFrameNum = 0;
+      this.keyTimes.push(`${this.sinceFirst()}?`);
+      this.standIn();
+    }
+  });
 
   private constructor(private readonly audio: Line, private readonly video: Line, private readonly log: Log) {
     super();
     this.setMaxListeners(30);
     audio.socket.on('message', (d, r) => this.receive(audio, d, r.address, this.audioIn));
     video.socket.on('message', (d, r) => this.receive(video, d, r.address, this.videoIn));
+    this.videoIn.missing = (seqs) => this.askAgain(seqs);
   }
 
   static async open(log: Log): Promise<MediaSession> {
@@ -119,6 +160,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
   /** Parameter sets known from an earlier call, for a stream whose first ones got lost. */
   seedParameterSets(sps: Buffer, pps: Buffer): void {
     this.sps ??= sps;
+    this.spsInfo ??= readSps(this.sps);
     this.pps ??= pps;
   }
 
@@ -138,6 +180,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     if (sps && pps) {
       this.sps = sps;
       this.pps = pps;
+      this.spsInfo = readSps(sps);
     }
     const punch = () => {
       for (const l of [this.audio, this.video]) {
@@ -151,6 +194,8 @@ export class MediaSession extends EventEmitter<MediaEvents> {
       }
     };
     punch();
+    clearInterval(this.report);
+    this.report = setInterval(() => this.feedback(), REPORT_MS);
     clearInterval(this.stun);
     this.stun = setInterval(punch, 15_000);
     if (!this.ticker) {
@@ -163,7 +208,7 @@ export class MediaSession extends EventEmitter<MediaEvents> {
       line.remote = undefined;
       return;
     }
-    line.remote = { ip: remote.ip, port: remote.port };
+    line.remote = { ip: remote.ip, port: remote.port, rtcpPort: remote.rtcpPort };
     line.secure = remote.secure;
     if (remote.secure) {
       line.rx = new SrtpContext(remote.crypto!.key, remote.crypto!.suite);
@@ -191,8 +236,59 @@ export class MediaSession extends EventEmitter<MediaEvents> {
 
   /** Counts only: safe for the logs. */
   stats(): string {
+    const v = this.videoIn;
+    const n = this.nals;
     return `audio ${this.audio.packets} pacchetti (${this.audio.rejected} scartati, ${this.sent} inviati), `
-      + `video ${this.video.packets} pacchetti (${this.video.rejected} scartati)`;
+      + `video ${this.video.packets} pacchetti (${this.video.rejected} scartati, ${v.lost} persi, ${v.reordered} fuori ordine, `
+      + `${v.late} in ritardo); keyframe ${n.idr} interi, ${n.damagedIdr} danneggiati, ${n.lostIdr} senza inizio, a ms [${this.keyTimes.join(' ')}]; `
+      + `P ${n.p} (${n.damagedP} danneggiati), SPS ${n.sps}, PPS ${n.pps}, altri ${n.other}; targa ${this.spsInfo?.text ?? 'senza SPS'}; `
+      + `chiesti ${this.asked.pli} keyframe e ${this.asked.nack} pacchetti (${this.asked.back} arrivati), RTCP ricevuti ${this.rtcpHeard}`;
+  }
+
+  private sinceFirst(): number {
+    return Math.round(performance.now() - this.firstVideoAt);
+  }
+
+  // ─── feedback to the panel ──────────────────────────────────────────
+
+  /**
+   * Receiver report, with a request when there is one. The 40517 is known to ignore the
+   * requests, other panels may not: the counts in `stats` tell which kind this one is.
+   */
+  private feedback(f: Feedback = {}): void {
+    const line = this.video;
+    if (this.closed || !line.remote || !this.videoSsrc || (line.secure && !line.tx)) {
+      return;
+    }
+    const lost = this.videoIn.lost;
+    const expected = this.videoTop - this.reported.top;
+    const fraction = expected > 0 ? Math.min(255, Math.floor(((lost - this.reported.lost) * 256) / expected)) : 0;
+    this.reported = { top: this.videoTop, lost };
+    const rtcp = buildRtcp((this.ssrc + 1) >>> 0, this.videoSsrc, { top: this.videoTop, lost, fraction }, f);
+    this.sendTo(line, line.tx ? line.tx.protectRtcp(rtcp) : rtcp, line.remote.rtcpPort);
+  }
+
+  private askKeyframe(): void {
+    const now = performance.now();
+    if (now - this.pliAt >= PLI_EVERY_MS) {
+      this.pliAt = now;
+      this.asked.pli++;
+      this.feedback({ pli: true });
+    }
+  }
+
+  private askAgain(seqs: number[]): void {
+    seqs.forEach((s) => this.absent.add(s));
+    this.nackTimer ??= setTimeout(() => {
+      this.nackTimer = undefined;
+      const list = [...this.absent].slice(0, 64);
+      this.absent.clear();
+      if (list.length) {
+        list.forEach((s) => this.nacked.add(s));
+        this.asked.nack += list.length;
+        this.feedback({ nack: list });
+      }
+    }, NACK_AFTER_MS);
   }
 
   private receive(line: Line, data: Buffer, from: string, out: ReorderBuffer): void {
@@ -201,7 +297,8 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     }
     const pt = data[1] & 0x7f;
     if (pt >= 72 && pt <= 76) {
-      return; // RTCP
+      this.rtcpHeard++;
+      return;
     }
     let rtp: Buffer | null = data;
     if (line.secure) {
@@ -214,12 +311,37 @@ export class MediaSession extends EventEmitter<MediaEvents> {
       return;
     }
     if (line.packets++ === 0 && line === this.video) {
+      this.firstVideoAt = performance.now();
       this.emit('firstPacket');
     }
     if (line === this.video && this.videoPts.size && !this.videoPts.has(pt)) {
       return;
     }
+    if (line === this.video) {
+      this.track(rtp);
+    }
     out.push(rtp);
+  }
+
+  private track(rtp: Buffer): void {
+    const seq = rtp.readUInt16BE(2);
+    const ssrc = rtp.readUInt32BE(8);
+    if (ssrc !== this.videoSsrc) {
+      this.videoSsrc = ssrc;
+      this.videoTop = seq;
+      this.reported = { top: seq - 1, lost: this.videoIn.lost };
+    }
+    const ahead = ((seq - this.videoTop + 0x8000) & 0xffff) - 0x8000;
+    if (ahead > 0 && ahead < 500) {
+      this.videoTop += ahead;
+    }
+    this.absent.delete(seq);
+    if (this.nacked.delete(seq)) {
+      this.asked.back++; // sent again, or very late
+    }
+    if (!this.hasPicture && performance.now() - this.firstVideoAt > PLI_FIRST_MS) {
+      this.askKeyframe();
+    }
   }
 
   private payload(p: Buffer): Buffer {
@@ -236,50 +358,137 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     this.rxQueue = Buffer.concat([this.rxQueue, pt === 8 ? alawToUlaw(d) : d]).subarray(-RX_MAX);
   }
 
-  private onNal(nal: Buffer): void {
+  private onNal(nal: Buffer, damaged: boolean): void {
     const type = nal[0] & 0x1f;
     if (type === 7 || type === 8) {
+      if (damaged) {
+        return;
+      }
+      this.nals[type === 7 ? 'sps' : 'pps']++;
       const old = type === 7 ? this.sps : this.pps;
       if (type === 7) {
         this.sps = Buffer.from(nal);
+        this.spsInfo = readSps(this.sps);
+        if (!old?.equals(nal)) {
+          this.whole.nals = []; // of another picture size
+        }
       } else {
         this.pps = Buffer.from(nal);
       }
       if (this.sps && this.pps && !old?.equals(nal)) {
         this.emit('parameterSets', this.sps, this.pps);
       }
+      if (this.sps && this.pps && this.early.length) {
+        for (const [n, d] of this.early.splice(0)) {
+          if ((n[0] & 0x1f) === 5) {
+            this.onKeyframe(n, d);
+          } else {
+            this.idrOpen = false;
+            this.push(Buffer.concat([START_CODE, n]));
+          }
+        }
+      }
       return; // sent in front of every keyframe instead
     }
     if (type === 5) {
       if (!this.sps || !this.pps) {
+        this.early.push([Buffer.from(nal), damaged]);
         return;
       }
-      // A picture may come in several slices: only the first one starts a new group.
-      if (!this.idrOpen) {
-        this.idrOpen = true;
-        this.gop = [];
-        this.gopBytes = 0;
-        this.push(Buffer.concat([START_CODE, this.sps, START_CODE, this.pps]));
-      }
-      this.push(Buffer.concat([START_CODE, nal]));
-      if (!this.hasPicture) {
-        this.hasPicture = true;
-        this.emit('picture');
-      }
+      this.onKeyframe(nal, damaged);
     } else if (type === 1) {
       this.idrOpen = false;
-      if (this.hasPicture) {
+      this.nals[damaged ? 'damagedP' : 'p']++;
+      this.checkKeyframeLost(nal);
+      if (this.early.length) {
+        this.early.push([Buffer.from(nal), damaged]); // the group goes on: it is decoded when the parameter sets come
+        this.early.splice(200);
+      } else if (this.hasPicture) {
         this.push(Buffer.concat([START_CODE, nal]));
       }
+    } else {
+      this.nals.other++;
     }
   }
 
-  private push(data: Buffer): void {
+  /** After a hole, a frame_num that has gone back means that a whole keyframe was in it. */
+  private checkKeyframeLost(slice: Buffer): void {
+    const bits = this.spsInfo?.frameNumBits ?? 0;
+    if (!bits) {
+      return;
+    }
+    const n = frameNum(slice, bits);
+    const back = (n - this.lastFrameNum + (1 << bits)) % (1 << bits) >= 1 << (bits - 1);
+    if (back && this.videoIn.lost !== this.lostBefore && this.hasPicture) {
+      this.nals.lostIdr++;
+      this.keyTimes.push(`${this.sinceFirst()}?`);
+      this.standIn();
+      this.idrOpen = false;
+      this.push(AUD);
+    }
+    this.lastFrameNum = n;
+    this.lostBefore = this.videoIn.lost;
+  }
+
+  private onKeyframe(nal: Buffer, damaged: boolean): void {
+    // A picture may come in several slices: only the first one starts a new group.
+    const first = !this.idrOpen;
+    this.lastFrameNum = 0;
+    this.lostBefore = this.videoIn.lost;
+    this.nals[damaged ? 'damagedIdr' : 'idr']++;
+    if (first) {
+      this.keyTimes.push(`${this.sinceFirst()}${damaged ? '!' : ''}`);
+    }
+    if (damaged) {
+      this.askKeyframe();
+      if (first && performance.now() - this.whole.at < STAND_IN_MS && this.standIn()) {
+        return;
+      }
+    } else {
+      if (first) {
+        this.whole = { at: performance.now(), nals: [] };
+      }
+      this.whole.nals.push(Buffer.from(nal));
+    }
+    this.openGroup(damaged);
+    this.push(Buffer.concat([START_CODE, nal]), damaged);
+    if (!this.hasPicture) {
+      this.hasPicture = true;
+      this.emit('picture', damaged);
+    }
+  }
+
+  private openGroup(damaged: boolean): void {
+    if (!this.idrOpen) {
+      this.idrOpen = true;
+      this.gop = [];
+      this.gopBytes = 0;
+      this.push(Buffer.concat([START_CODE, this.sps!, START_CODE, this.pps!]), damaged);
+    }
+  }
+
+  /**
+   * A keyframe is lost: the previous one takes its place. Without any, the pictures
+   * that follow count from zero again and the decoder takes them for old ones: it shows
+   * nothing until the next keyframe, 3 s of frozen video for a single lost packet.
+   */
+  private standIn(): boolean {
+    if (!this.whole.nals.length || !this.sps || !this.pps || this.idrOpen) {
+      this.askKeyframe();
+      return false;
+    }
+    this.openGroup(true);
+    this.whole.nals.forEach((n) => this.push(Buffer.concat([START_CODE, n]), true));
+    this.askKeyframe();
+    return true;
+  }
+
+  private push(data: Buffer, damaged = false): void {
     if (this.gopBytes < GOP_MAX_BYTES) {
       this.gop.push(data);
       this.gopBytes += data.length;
     }
-    this.emit('h264', data);
+    this.emit('h264', data, damaged);
   }
 
   private tick(due: number): void {
@@ -323,8 +532,8 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     this.sendTo(line, line.tx ? line.tx.protect(rtp) : rtp);
   }
 
-  private sendTo(line: Line, data: Buffer): void {
-    line.socket.send(data, line.remote!.port, line.remote!.ip, (e) => {
+  private sendTo(line: Line, data: Buffer, port = line.remote!.port): void {
+    line.socket.send(data, port, line.remote!.ip, (e) => {
       if (e && !this.closed) {
         this.log.debug(`invio media non riuscito: ${errText(e)}`);
       }
@@ -338,6 +547,8 @@ export class MediaSession extends EventEmitter<MediaEvents> {
     this.closed = true;
     clearTimeout(this.ticker);
     clearInterval(this.stun);
+    clearInterval(this.report);
+    clearTimeout(this.nackTimer);
     this.videoIn.reset();
     this.audioIn.reset();
     this.audio.socket.close();

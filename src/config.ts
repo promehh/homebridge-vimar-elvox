@@ -27,7 +27,8 @@ export interface PlantConfig {
   resumeView: boolean;
   importPhonebook: boolean;
   bridged: boolean;
-  highQuality: boolean;
+  /** Bandwidth asked of the panel, kbit/s. */
+  videoKbps: number;
   maxViewSeconds: number;
   maxCallSeconds: number;
   hiddenActuators: string[];
@@ -84,7 +85,8 @@ export function readPlants(config: PlatformConfig, warn: (m: string) => void): P
       resumeView: p.resumeView !== false,
       importPhonebook: p.importPhonebook !== false,
       bridged: p.bridged === true,
-      highQuality: p.highQuality === true,
+      // `highQuality` is the older setting, still good when the new one is not there.
+      videoKbps: [256, 512, 1024, 2048].includes(Number(p.videoKbps)) ? Number(p.videoKbps) : p.highQuality === true ? 2048 : 256,
       maxViewSeconds: num(p.maxViewSeconds, 120, 15, 300),
       maxCallSeconds: num(p.maxCallSeconds, 300, 30, 600),
       hiddenActuators: (Array.isArray(p.hiddenActuators) ? p.hiddenActuators : []).map((x) => text(x).toLowerCase()).filter(Boolean),

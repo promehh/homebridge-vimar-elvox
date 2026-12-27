@@ -25,7 +25,8 @@ export interface PlantConfig {
     resumeView: boolean;
     importPhonebook: boolean;
     bridged: boolean;
-    highQuality: boolean;
+    /** Bandwidth asked of the panel, kbit/s. */
+    videoKbps: number;
     maxViewSeconds: number;
     maxCallSeconds: number;
     hiddenActuators: string[];

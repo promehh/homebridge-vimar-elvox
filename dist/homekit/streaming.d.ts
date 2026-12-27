@@ -21,10 +21,20 @@ export declare class StreamingDelegate implements CameraStreamingDelegate {
     prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): void;
     handleStreamRequest(request: StreamingRequest, callback: StreamRequestCallback): void;
     private start;
-    /** ffmpeg tells how many pictures it has sent: the first report above zero closes the timeline of the opening. */
-    private reportFirstPicture;
+    /**
+     * ffmpeg tells four times a second how many pictures it has sent. The first report above
+     * zero closes the timeline of the opening; then one line every 2 s, and one when it stops:
+     * a picture frozen in Home while the count goes on is not ffmpeg's doing.
+     */
+    private reportOutput;
+    /** ffmpeg gives up after 20 s in which the phone sends no sound: it starts again, or Talk would be dead from then on. */
     private startTalk;
     private attach;
+    /**
+     * Between two calls the phone keeps getting the last keyframe, and silence: with nothing
+     * coming Home would show its spinner, and the sound would be late by the length of the pause.
+     */
+    private hold;
     /** `reason`: the plugin ends the session. Without it, Home did. */
     private close;
     stop(): void;

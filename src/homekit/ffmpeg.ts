@@ -47,7 +47,8 @@ export class FfmpegProcess {
   private stopped = false;
   private tail = '';
 
-  constructor(path: string, args: string[], private readonly label: string, private readonly log: SafeLog, onExit?: () => void) {
+  constructor(path: string, args: string[], private readonly label: string, private readonly log: SafeLog, onExit?: () => void,
+    /** Last words that are no trouble. */ expected?: RegExp) {
     // The arguments hold the SRTP keys of the phone: never logged.
     this.child = spawn(path, ['-hide_banner', '-loglevel', 'error', ...args], { env: { PATH: process.env.PATH ?? '' } });
     this.child.stderr.on('data', (d: Buffer) => {
@@ -57,7 +58,11 @@ export class FfmpegProcess {
     this.child.on('error', (e) => log.error(`ffmpeg ${label}: ${e.message}`));
     this.child.on('close', (code) => {
       if (!this.stopped) {
-        log.warn(`ffmpeg ${label} terminato (${code}): ${this.tail.trim().split('\n').slice(-3).join(' | ')}`);
+        if (expected?.test(this.tail)) {
+          log.debug(`ffmpeg ${label}: nessun dato, riavvio`);
+        } else {
+          log.warn(`ffmpeg ${label} terminato (${code}): ${this.tail.trim().split('\n').slice(-3).join(' | ')}`);
+        }
         onExit?.();
       }
     });

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.20
+
+Video che non partiva in alta qualità, o che si bloccava dopo circa 3 secondi. Il cloud perde qualche pacchetto su cento, e il plugin reagiva male.
+
+- **Un keyframe con un pacchetto mancante non viene più buttato.** Senza, ffmpeg scartava tutto fino al keyframe successivo: 3 secondi di
+  blocco, o nessuna immagine se mancava un pacchetto a ognuno. Ora si usa la parte arrivata, o il keyframe precedente al posto di quello perso.
+- **I pacchetti persi non accumulano più ritardo.** Ognuno costava 300 ms di attesa, più di quanto dura il video che portava via in alta qualità.
+- Il primo pacchetto arrivato non è più preso per il primo inviato; un keyframe arrivato prima di SPS e PPS viene tenuto; SPS e PPS sono
+  ricordati per ogni qualità.
+- **`resumeView` aspetta 6 secondi prima di richiamare**: subito dopo aver chiuso, la targa rifiuta (603). Nell'attesa Casa riceve l'ultima immagine
+  e silenzio. Se la targa rifiuta ancora, la vista finisce subito.
+- Nuova opzione `videoKbps` (256, 512, 1024, 2048). `highQuality` continua a valere 2048.
+- RTCP verso la targa: rapporti di ricezione, richiesta di keyframe e di pacchetti mancanti. Un 40517 è noto per ignorare le richieste.
+- "Parla" funziona anche dopo 20 secondi di silenzio del telefono; le istantanee non si fermano più se due immagini arrivano insieme.
+- Log dettagliato: pacchetti persi, keyframe e formato del video a fine chiamata; avanzamento di ffmpeg ogni 2 secondi e quando si ferma.
+
+Provato con un cloud simulato; da confermare sull'impianto reale.
+
 ## 1.0.19
 
 Gestione della linea rifatta: con due targhe il video poteva non partire, o partire dopo 30 secondi.

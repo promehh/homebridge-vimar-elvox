@@ -3,13 +3,28 @@
 /** Signed distance b - a between 16-bit sequence numbers. */
 const dist = (a: number, b: number): number => ((b - a + 0x8000) & 0xffff) - 0x8000;
 
+/** At the start of a stream, time to find out which packet is the first one. */
+const OPENING_MS = 40;
+const HELD_MAX = 400;
+
 /** The cloud relay reorders packets: hold the late ones' successors for a moment. */
 export class ReorderBuffer {
   private next = -1;
+  /** Newest number seen. */
+  private top = 0;
+  private opening = false;
   private ssrc = -1;
   private held = new Map<number, Buffer>();
+  /** When each packet held came, oldest first. */
+  private arrived = new Map<number, number>();
   private timer?: NodeJS.Timeout;
   private strays = 0;
+  /** Packets that never came, that came out of order, that came after we had given them up. */
+  lost = 0;
+  reordered = 0;
+  late = 0;
+  /** Told the sequence numbers missing as soon as a hole shows. */
+  missing?: (seqs: number[]) => void;
 
   /** `out(packet, gap)`: gap is true when packets before this one were lost. */
   constructor(private readonly holdMs: number, private readonly out: (packet: Buffer, gap: boolean) => void) {}
@@ -21,6 +36,8 @@ export class ReorderBuffer {
       this.reset();
       this.ssrc = ssrc;
       this.next = seq;
+      this.opening = true;
+      this.timer = setTimeout(() => this.begin(), Math.min(OPENING_MS, this.holdMs));
     }
     const d = dist(this.next, seq);
     if (Math.abs(d) > 500) {
@@ -34,7 +51,16 @@ export class ReorderBuffer {
       return;
     }
     this.strays = 0;
+    if (this.opening) {
+      // The first packet to come is not always the first one sent: the lowest number wins.
+      if (d < 0) {
+        this.next = seq;
+      }
+      this.hold(seq, p);
+      return;
+    }
     if (d < 0) {
+      this.late++;
       return;
     }
     if (d === 0) {
@@ -42,22 +68,41 @@ export class ReorderBuffer {
       this.drain();
       return;
     }
-    this.held.set(seq, p);
-    if (this.held.size > 400) {
+    if (!this.held.has(seq)) {
+      this.reordered++;
+      if (dist(this.top, seq) > 1) {
+        this.missing?.(Array.from({ length: Math.min(dist(this.top, seq) - 1, 64) }, (_, i) => (seq - 1 - i) & 0xffff));
+      }
+    }
+    this.hold(seq, p);
+    this.top = dist(this.top, seq) > 0 ? seq : this.top;
+    if (this.held.size > HELD_MAX) {
       this.skip();
-    } else {
-      this.timer ??= setTimeout(() => this.skip(), this.holdMs);
+    } else if (!this.timer) {
+      this.arm();
     }
   }
 
+  private begin(): void {
+    this.opening = false;
+    this.timer = undefined;
+    this.top = (this.next - 1) & 0xffff;
+    this.drain();
+    this.arm();
+  }
+
   private deliver(p: Buffer, gap: boolean): void {
-    this.next = (p.readUInt16BE(2) + 1) & 0xffff;
+    const seq = p.readUInt16BE(2);
+    this.next = (seq + 1) & 0xffff;
+    if (dist(this.top, seq) > 0 || Math.abs(dist(this.top, seq)) > 500) {
+      this.top = seq;
+    }
     this.out(p, gap);
   }
 
   private drain(): void {
     for (let p = this.held.get(this.next); p; p = this.held.get(this.next)) {
-      this.held.delete(this.next);
+      this.drop(this.next);
       this.deliver(p, false);
     }
     if (!this.held.size) {
@@ -66,32 +111,59 @@ export class ReorderBuffer {
     }
   }
 
-  /** The missing packet is not coming: go on from the oldest one held. */
-  private skip(): void {
+  private hold(seq: number, p: Buffer): void {
+    if (!this.held.has(seq)) {
+      this.held.set(seq, p);
+      this.arrived.set(seq, performance.now());
+    }
+  }
+
+  private arm(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    let first = -1;
-    for (const s of this.held.keys()) {
-      if (first < 0 || dist(this.next, s) < dist(this.next, first)) {
-        first = s;
+    const oldest = this.arrived.values().next().value;
+    if (oldest !== undefined) {
+      this.timer = setTimeout(() => this.skip(), Math.max(1, this.holdMs - (performance.now() - oldest)));
+    }
+  }
+
+  /**
+   * The missing packets are not coming: go on without them. What counts is how long the
+   * packets behind the hole have waited, not the hole: many losses in a row cost one wait,
+   * not one each, or the delay would pile up faster than the video goes by.
+   */
+  private skip(): void {
+    for (;;) {
+      const oldest = this.arrived.values().next().value;
+      if (oldest === undefined || (this.held.size <= HELD_MAX && performance.now() - oldest < this.holdMs - 1)) {
+        break;
       }
+      let first = -1;
+      for (const s of this.held.keys()) {
+        if (first < 0 || dist(this.next, s) < dist(this.next, first)) {
+          first = s;
+        }
+      }
+      this.lost += dist(this.next, first);
+      const p = this.held.get(first)!;
+      this.drop(first);
+      this.deliver(p, true);
+      this.drain();
     }
-    if (first < 0) {
-      return;
-    }
-    const p = this.held.get(first)!;
-    this.held.delete(first);
-    this.deliver(p, true);
-    this.drain();
-    if (this.held.size) {
-      this.timer = setTimeout(() => this.skip(), this.holdMs);
-    }
+    this.arm();
+  }
+
+  private drop(seq: number): void {
+    this.held.delete(seq);
+    this.arrived.delete(seq);
   }
 
   reset(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.held.clear();
+    this.arrived.clear();
+    this.opening = false;
     this.next = -1;
     this.strays = 0;
   }
@@ -100,12 +172,33 @@ export class ReorderBuffer {
 export class H264Depacketizer {
   private fragments: Buffer[] = [];
   private size = 0;
+  /** No start of a NAL since the stream began or packets were lost. */
+  private hole = true;
+  /** Type of the NAL already given out up to the hole: its other pieces are not news. */
+  private cut = 0;
 
-  constructor(private readonly nal: (nal: Buffer) => void) {}
+  /**
+   * `damaged`: the end of the NAL is missing. A decoder still shows what is there,
+   * while a missing keyframe can stop it until the next one. `headless(type)`: the
+   * start is missing, and nothing can be made of the rest.
+   */
+  constructor(private readonly nal: (nal: Buffer, damaged: boolean) => void, private readonly headless?: (type: number) => void) {}
+
+  private flush(damaged: boolean): void {
+    const f = this.fragments;
+    this.fragments = [];
+    if (f.length > 1) {
+      this.nal(Buffer.concat(f), damaged);
+    }
+  }
 
   push(payload: Buffer, gap: boolean): void {
     if (gap) {
-      this.fragments = []; // a NAL with a hole is never passed on
+      if (this.fragments.length) {
+        this.cut = this.fragments[0][0] & 0x1f;
+      }
+      this.flush(true); // up to the hole: what follows it cannot be decoded
+      this.hole = true;
     }
     if (!payload.length) {
       return;
@@ -113,23 +206,34 @@ export class H264Depacketizer {
     const type = payload[0] & 0x1f;
     if (type >= 1 && type <= 23) {
       this.fragments = [];
-      this.nal(payload);
+      this.hole = false;
+      this.cut = 0;
+      this.nal(payload, false);
     } else if (type === 24) {
+      this.hole = false;
       for (let off = 1; off + 2 <= payload.length;) {
         const n = payload.readUInt16BE(off);
         off += 2;
         if (!n || off + n > payload.length) {
           break;
         }
-        this.nal(payload.subarray(off, off + n));
+        this.nal(payload.subarray(off, off + n), false);
         off += n;
       }
     } else if (type === 28 && payload.length > 2) {
       const fu = payload[1];
       if (fu & 0x80) {
+        this.hole = false;
+        this.cut = 0;
         this.fragments = [Buffer.from([(payload[0] & 0xe0) | (fu & 0x1f)])];
         this.size = 0;
       } else if (!this.fragments.length) {
+        if (this.hole) {
+          this.hole = false;
+          if ((fu & 0x1f) !== this.cut) {
+            this.headless?.(fu & 0x1f);
+          }
+        }
         return;
       }
       this.size += payload.length;
@@ -139,8 +243,7 @@ export class H264Depacketizer {
       }
       this.fragments.push(payload.subarray(2));
       if (fu & 0x40) {
-        this.nal(Buffer.concat(this.fragments));
-        this.fragments = [];
+        this.flush(false);
       }
     }
   }

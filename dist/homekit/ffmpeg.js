@@ -40,7 +40,8 @@ export class FfmpegProcess {
     child;
     stopped = false;
     tail = '';
-    constructor(path, args, label, log, onExit) {
+    constructor(path, args, label, log, onExit, 
+    /** Last words that are no trouble. */ expected) {
         this.label = label;
         this.log = log;
         // The arguments hold the SRTP keys of the phone: never logged.
@@ -52,7 +53,12 @@ export class FfmpegProcess {
         this.child.on('error', (e) => log.error(`ffmpeg ${label}: ${e.message}`));
         this.child.on('close', (code) => {
             if (!this.stopped) {
-                log.warn(`ffmpeg ${label} terminato (${code}): ${this.tail.trim().split('\n').slice(-3).join(' | ')}`);
+                if (expected?.test(this.tail)) {
+                    log.debug(`ffmpeg ${label}: nessun dato, riavvio`);
+                }
+                else {
+                    log.warn(`ffmpeg ${label} terminato (${code}): ${this.tail.trim().split('\n').slice(-3).join(' | ')}`);
+                }
                 onExit?.();
             }
         });

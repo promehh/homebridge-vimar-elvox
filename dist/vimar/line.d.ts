@@ -23,6 +23,8 @@ export interface View {
     readonly door: string;
     /** Media to show from now on, in place of what was there. */
     attach(media: MediaSession, call: string): void;
+    /** The media is over and another call will follow: keep the phone on the last picture meanwhile. */
+    hold(): void;
     /** The line is not for this view (any more). It must not ask again by itself. */
     end(reason: string): void;
 }
@@ -34,6 +36,7 @@ export interface LineOptions {
     maxCallSeconds: number;
     graceMs?: number;
     resumeMinMs?: number;
+    cooldownMs?: number;
 }
 export interface LineEvents {
     ring: [string];
@@ -64,6 +67,9 @@ export declare class Line extends EventEmitter<LineEvents> {
     private since;
     private elsewhereAt;
     private grace?;
+    /** Panel that has just hung up, and when it will take calls again. */
+    private cooling;
+    private wait?;
     private limit?;
     private count;
     private running;
@@ -95,6 +101,7 @@ export declare class Line extends EventEmitter<LineEvents> {
     private adopt;
     private onCallStarted;
     private onCallEnded;
+    private get cooldown();
     private viewLeft;
     private armLimit;
     /** An INVITE came while the line is ours. True: the line has been freed for it. */

@@ -13,6 +13,7 @@ import { parseChallenge } from '../dist/vimar/digest.js';
 import { parseSdp, type Sdp } from '../dist/vimar/sdp.js';
 import { SipMessage, splitStream, tagOf } from '../dist/vimar/sipMessage.js';
 import { SrtpContext } from '../dist/vimar/srtp.js';
+import { type ClipOptions, testClip } from './clip.ts';
 
 export const USER = '60901';
 export const PASSWORD = 'pwd-segretissima-42';
@@ -41,45 +42,8 @@ export function makeCa(): { dir: string; ca: string; cert: string; key: string }
   return { dir, ca: join(dir, 'ca.pem'), cert: join(dir, 's.pem'), key: join(dir, 's.key') };
 }
 
-const clips = new Map<string, Buffer[][]>();
 /** Each panel has its own picture size, so that a test can tell whose video it is. */
 export const SIZES: Record<string, string> = { 55002: '352x288' };
-/** Pictures of a 320x240@15 clip with a keyframe every 3 s, as the 40517 sends: a list of NALs each. */
-export function testClip(size = '320x240'): Buffer[][] {
-  const known = clips.get(size);
-  if (known) {
-    return known;
-  }
-  const es = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=s=${size}:r=15`, '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-    '-profile:v', 'baseline', '-g', '45', '-x264-params', 'slices=1:scenecut=0', '-b:v', '256k', '-f', 'h264', 'pipe:1'], { maxBuffer: 1 << 26 });
-  const nals: Buffer[] = [];
-  let start = -1;
-  for (let i = 0; i + 3 <= es.length; i++) {
-    if (es[i] === 0 && es[i + 1] === 0 && es[i + 2] === 1) {
-      if (start >= 0) {
-        nals.push(es.subarray(start, es[i - 1] === 0 ? i - 1 : i));
-      }
-      start = i + 3;
-      i += 2;
-    }
-  }
-  nals.push(es.subarray(start));
-  const out: Buffer[][] = [];
-  let cur: Buffer[] = [];
-  for (const n of nals) {
-    const t = n[0] & 0x1f;
-    if (t === 6 || t === 9) {
-      continue;
-    }
-    cur.push(n);
-    if (t === 1 || t === 5) {
-      out.push(cur);
-      cur = [];
-    }
-  }
-  clips.set(size, out);
-  return out;
-}
 
 export interface CloudOptions {
   tls: { cert: string; key: string };
@@ -87,6 +51,16 @@ export interface CloudOptions {
   refuse?: Record<string, number>;
   /** Fraction of video packets lost / swapped with the next. */
   loss?: number;
+  /** Loses exactly this packet: number of the picture since the call began, index of the packet in the picture, how many it has. */
+  lose?: (picture: number, packet: number, of: number) => boolean;
+  /** Milliseconds by which a picture leaves late: later ones wait for it, and come in a burst. */
+  delay?: (picture: number) => number;
+  clip?: ClipOptions;
+  /** After hanging up by itself a panel refuses calls (603, after `refusal` ms) for this long. */
+  cooldown?: number;
+  refusal?: number;
+  /** The panel sends a keyframe when asked with a PLI. The 40517 does not. */
+  honoursPli?: boolean;
   swap?: boolean;
   /** Status of the answer to a MESSAGE. */
   messageCode?: number;
@@ -125,6 +99,12 @@ export class FakeCloud {
   readonly dialed: string[] = [];
   /** Calls placed while another one of ours was still open. */
   overlaps = 0;
+  /** RTCP packet types received for the video, and those that were not authentic. */
+  readonly rtcp: number[] = [];
+  badRtcp = 0;
+  private readonly closedAt = new Map<string, number>();
+  /** Calls refused because they came too early. */
+  refused = 0;
   private held?: { m: SipMessage; target: string };
   connections = 0;
   registrations = 0;
@@ -254,7 +234,10 @@ export class FakeCloud {
       case 'INVITE': {
         const no = this.o.refuse?.[target];
         this.reply(m, '100 Trying');
-        if (no) {
+        if (performance.now() - (this.closedAt.get(target) ?? -Infinity) < (this.o.cooldown ?? 0)) {
+          this.refused++;
+          setTimeout(() => this.reply(m, '603 Decline'), this.o.refusal ?? 0);
+        } else if (no) {
           this.reply(m, `${no} Not Found`);
         } else {
           this.dialed.push(target);
@@ -299,7 +282,7 @@ export class FakeCloud {
     const crypto = `a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:${c.key}`;
     return ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=panel', 'c=IN IP4 127.0.0.1', 't=0 0',
       `m=audio ${c.audio.address().port} RTP/SAVP 0`, 'a=rtpmap:0 PCMU/8000', crypto,
-      `m=video ${c.video.address().port} RTP/SAVP 102`, 'a=rtpmap:102 H264/90000', 'a=fmtp:102 packetization-mode=1;profile-level-id=42e01f',
+      `m=video ${c.video.address().port} RTP/SAVP 102`, `a=rtcp:${c.video.address().port}`, 'a=rtpmap:102 H264/90000', 'a=fmtp:102 packetization-mode=1;profile-level-id=42e01f',
       crypto, ''].join('\r\n');
   }
 
@@ -317,6 +300,7 @@ export class FakeCloud {
   /** The panel ends the call by itself, as the 40517 does after about 11 s. */
   hangUp(): void {
     const c = this.call!;
+    this.closedAt.set(c.panel, performance.now());
     this.request('BYE', c, `z9hG4bK${randomBytes(4).toString('hex')}`);
     this.endMedia(c.callId);
   }
@@ -380,7 +364,23 @@ export class FakeCloud {
       }
     };
     c.audio.on('message', hear);
-    c.video.on('message', () => c.punched++);
+    let wantsKey = false;
+    const fromVideo = new SrtpContext(peer.video!.crypto!.key);
+    c.video.on('message', (d) => {
+      if ((d[0] & 0xc0) !== 0x80 || d[1] < 200) {
+        c.punched++;
+        return;
+      }
+      const plain = fromVideo.unprotectRtcp(d);
+      if (!plain) {
+        this.badRtcp++;
+        return;
+      }
+      for (let i = 0; i < plain.length; i += 4 + plain.readUInt16BE(i + 2) * 4) {
+        this.rtcp.push(plain[i + 1]);
+        wantsKey ||= plain[i + 1] === 206;
+      }
+    });
 
     const tx = new SrtpContext(c.key);
     const out = (s: Socket, port: number, pt: number, seq: number, ts: number, ssrc: number, mark: boolean, data: Buffer) => {
@@ -392,14 +392,24 @@ export class FakeCloud {
       h.writeUInt32BE(ssrc, 8);
       s.send(tx.protect(Buffer.concat([h, data])), port, '127.0.0.1');
     };
-    const pics = testClip(SIZES[c.panel]);
+    const pics = testClip({ size: SIZES[c.panel], ...this.o.clip });
+    const fps = this.o.clip?.fps ?? 15;
+    const began = performance.now();
+    let sent = 0;
     let n = 0;
     let vseq = 65500; // wraps during the first second
     let held: (() => void) | undefined;
-    c.timers.push(setInterval(() => {
+    const picture = () => {
+      if (wantsKey && this.o.honoursPli) {
+        n = Math.ceil(n / (fps * 3)) * fps * 3;
+      }
+      wantsKey = false;
       const pic = pics[n % pics.length];
-      const ts = n * 6000;
+      const at = sent++;
+      const ts = at * (90000 / fps);
       n++;
+      let index = 0;
+      const total = pic.reduce((t, nal) => t + (nal.length <= 1100 ? 1 : Math.ceil((nal.length - 1) / 1100)), 0);
       pic.forEach((nal, i) => {
         const parts: Buffer[] = [];
         if (nal.length <= 1100) {
@@ -414,7 +424,7 @@ export class FakeCloud {
           const seq = vseq++;
           const mark = i === pic.length - 1 && j === parts.length - 1;
           const go = () => out(c.video, peer.video!.port, 102, seq, ts, 0x1111, mark, p);
-          if (n > 5 && Math.random() < (this.o.loss ?? 0)) {
+          if (this.o.lose?.(at, index++, total) || Math.random() < (this.o.loss ?? 0)) {
             return;
           }
           if (this.o.swap && !held && seq % 7 === 0) {
@@ -426,7 +436,17 @@ export class FakeCloud {
           held = undefined;
         });
       });
-    }, 1000 / 15));
+    };
+    let due = 0;
+    c.timers.push(setInterval(() => {
+      for (;;) {
+        due = Math.max(due, began + (sent * 1000) / fps + (this.o.delay?.(sent) ?? 0));
+        if (due > performance.now()) {
+          break;
+        }
+        picture();
+      }
+    }, 10));
     let aseq = 10;
     c.timers.push(setInterval(() => {
       // a 500 Hz square wave in PCMU

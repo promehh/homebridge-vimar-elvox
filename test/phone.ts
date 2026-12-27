@@ -17,6 +17,9 @@ export class Phone {
   firstAt = 0;
   audio: Buffer[] = [];
   bad = 0;
+  /** When each picture came (ms), once per RTP timestamp. */
+  readonly seenAt: number[] = [];
+  private lastTs = -1;
   private v!: Socket;
   private a!: Socket;
   private key = randomBytes(30);
@@ -57,6 +60,10 @@ export class Phone {
         const p = rx[0].unprotect(d);
         if (p) {
           assert.equal(p[1] & 0x7f, 99);
+          if (p.readUInt32BE(4) !== this.lastTs) {
+            this.lastTs = p.readUInt32BE(4);
+            this.seenAt.push(performance.now());
+          }
           depay.push(p.subarray(12), false);
         } else {
           this.bad++;
@@ -120,6 +127,12 @@ export class Phone {
     this.target.handleStreamRequest({ sessionID: this.id, type: 'stop' } as never, () => undefined);
     this.v.close();
     this.a.close();
+  }
+
+  /** Longest time without a new picture, the wait for the next one included. */
+  freeze(since = 0): number {
+    const t = [...this.seenAt.filter((x) => x >= since), performance.now()];
+    return Math.max(...t.slice(1).map((x, i) => x - t[i]));
   }
 
   /** Whether pictures are arriving now. */
