@@ -150,11 +150,22 @@ export class Plant extends EventEmitter {
         // A call with the other panel must end before this one can be called:
         // the plant has a single SIP line, so wait for it instead of reusing it.
         if ((this.sip.currentRing || this.sip.currentCall) && wanted && this.currentPanel && this.currentPanel !== wanted) {
+            // Switch panels fast: hang up and redial as soon as the line frees,
+            // checking every 50ms instead of waiting on a slow poll.
+            const ended = new Promise((resolve) => {
+                const check = () => {
+                    if (!this.sip.currentRing && !this.sip.currentCall) {
+                        resolve();
+                    }
+                    else {
+                        setTimeout(check, 50);
+                    }
+                };
+                check();
+                setTimeout(resolve, 4000);
+            });
             await this.sip.hangup();
-            const until = Date.now() + 8000;
-            while ((this.sip.currentRing || this.sip.currentCall) && Date.now() < until) {
-                await new Promise((r) => setTimeout(r, 250));
-            }
+            await ended;
         }
         if (this.sip.currentRing) {
             if (this.o.answerOnView) {
