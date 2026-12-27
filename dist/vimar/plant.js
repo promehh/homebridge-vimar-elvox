@@ -60,6 +60,15 @@ export class Plant extends EventEmitter {
             }
             this.log.info(why === 'remote' ? 'chiamata chiusa dalla targa' : 'chiamata terminata');
             this.emit('mediaEnded');
+            // The panel closes a silent view after ~11s. If Home is still watching,
+            // redial at once so the picture continues instead of looping.
+            if (why === 'remote' && this.views.size && !this.sip.currentRing) {
+                this.log.info('vista ancora aperta: richiamo la targa');
+                this.dialing ??= this.dial(this.wantedPanel).finally(() => {
+                    this.dialing = undefined;
+                });
+                this.dialing.catch(() => undefined);
+            }
         });
         this.sip.on('plantMessage', (body) => {
             for (const line of body.split(/\r?\n/)) {
@@ -132,9 +141,11 @@ export class Plant extends EventEmitter {
      * Someone opened the camera. During a ring they see the preview, otherwise the
      * panel is called. Resolves when there is media to show; `id` closes the view.
      */
+    wantedPanel = '';
     async openView(id, panel = '') {
         clearTimeout(this.grace);
         this.views.add(id);
+        this.wantedPanel = panel || this.wantedPanel;
         const wanted = panel || this.panels[0]?.gid || '';
         // A call with the other panel must end before this one can be called:
         // the plant has a single SIP line, so wait for it instead of reusing it.
