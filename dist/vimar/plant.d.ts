@@ -58,7 +58,6 @@ export declare class Plant extends EventEmitter<PlantEvents> {
      * Someone opened the camera. During a ring they see the preview, otherwise the
      * panel is called. Resolves when there is media to show; `id` closes the view.
      */
-    private wantedPanel;
     openView(id: object, panel?: string): Promise<void>;
     closeView(id: object): void;
     private scheduleHangup;
