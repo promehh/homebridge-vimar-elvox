@@ -44,8 +44,9 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       this.log.warn('nessun impianto configurato: aggiungi il QR di abbinamento dell’app VIEW nelle impostazioni del plugin');
     }
     const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-    const ffmpeg = configs.length ? await findFfmpeg(text(this.config.ffmpegPath), this.log) : undefined;
-    if (configs.length && !ffmpeg) {
+    const video = configs.some((c) => c.videoDoorbellBeta);
+    const ffmpeg = video ? await findFfmpeg(text(this.config.ffmpegPath), this.log) : undefined;
+    if (video && !ffmpeg) {
       this.log.error('ffmpeg non trovato: campanello e aperture funzionano, il video no');
     }
     let failed = false;
@@ -83,7 +84,6 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
   }
 
   private addPlant(c: PlantConfig, credentials: Credentials, account: string, ffmpeg: FfmpegInfo | undefined, log: SafeLog): void {
-    const { hap } = this.api;
     const device = typeof this.config.deviceName === 'string' ? this.config.deviceName.replace(/[^\x20-\x7e]/g, '').trim() : '';
     const plant = new Plant({
       ...c, credentials, deviceName: device || 'Homebridge',
@@ -91,11 +91,33 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
     }, log);
     this.plants.push(plant);
 
-    const uuid = hap.uuid.generate(`${PLUGIN_NAME}:doorbell:${account}`);
+    if (c.videoDoorbellBeta) {
+      this.addDoorbell(c, plant, credentials, account, ffmpeg, log);
+    } else {
+      log.info('modalità solo attuatori: squillo, risposta e video restano sul Tab e sull’app View');
+      this.removeDoorbells(account, log);
+    }
+    const sync = () => {
+      this.syncActuators(c, plant, account, log);
+      if (c.videoDoorbellBeta) {
+        this.syncPanels(c, plant, account, ffmpeg, log);
+      }
+    };
+    sync();
+    plant.on('phonebook', sync);
+    plant.start();
+  }
+
+  /** The doorbell of the first panel. */
+  private addDoorbell(
+    c: PlantConfig, plant: Plant, credentials: Credentials, account: string, ffmpeg: FfmpegInfo | undefined, log: SafeLog,
+  ): void {
+    const uuid = this.doorbellId(account);
     const old = this.cached.get(uuid);
-    const accessory = (c.bridged && old) || new this.api.platformAccessory(c.name, uuid, hap.Categories.VIDEO_DOORBELL);
+    const accessory = (c.bridged && old) || new this.api.platformAccessory(c.name, uuid, this.api.hap.Categories.VIDEO_DOORBELL);
     accessory.displayName = c.name;
     accessory.context.account = account;
+    accessory.context.doorbell = true;
     setInfo(this.api, accessory, credentials.productCode ? `Tab ${credentials.productCode}` : 'Videocitofono Due Fili Plus', account);
     this.doorbells.push(new Doorbell(this.api, accessory, plant, ffmpeg, c, log));
     if (c.bridged) {
@@ -104,14 +126,19 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       this.remove((a) => a.UUID === uuid);
       this.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
     }
+  }
 
-    const sync = () => {
-      this.syncActuators(c, plant, account, log);
-      this.syncPanels(c, plant, account, ffmpeg, log);
-    };
-    sync();
-    plant.on('phonebook', sync);
-    plant.start();
+  private doorbellId(account: string): string {
+    return this.api.hap.uuid.generate(`${PLUGIN_NAME}:doorbell:${account}`);
+  }
+
+  /** Every doorbell of this plant in the bridge, and nothing else: the first by its id, the others by their panel. */
+  private removeDoorbells(account: string, log: SafeLog): void {
+    const main = this.doorbellId(account);
+    const n = this.remove((a) => a.UUID === main || (a.context.account === account && !a.context.actuator && !!(a.context.doorbell || a.context.panel)));
+    if (n) {
+      log.info(`tolti da Casa ${n} campanelli: il videocitofono beta è spento`);
+    }
   }
 
   private publish(accessory: PlatformAccessory): void {
@@ -124,7 +151,7 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private remove(which: (a: PlatformAccessory) => boolean): void {
+  private remove(which: (a: PlatformAccessory) => boolean): number {
     const gone = [...this.cached.values()].filter(which);
     if (gone.length) {
       gone.forEach((a) => {
@@ -133,6 +160,7 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
       });
       this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, gone);
     }
+    return gone.length;
   }
 
   /** Extra panels from the phonebook, each as its own bridged doorbell. */
@@ -149,6 +177,7 @@ export class VimarElvoxPlatform implements DynamicPlatformPlugin {
         ?? new this.api.platformAccessory(name, uuid, hap.Categories.VIDEO_DOORBELL);
       accessory.displayName = name;
       accessory.context.account = account;
+      accessory.context.doorbell = true;
       accessory.context.panel = panel.gid;
       setInfo(this.api, accessory, 'Videocitofono Due Fili Plus', panel.gid);
       const door = plant.actuators.find((a) => a.kind === 'lock' && a.target === panel.gid);

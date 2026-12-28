@@ -46,6 +46,8 @@ export class SipClient extends EventEmitter {
     transactions = new Map();
     seen = new Map();
     cseq = randomInt(1, 1000);
+    /** Tag of the refusals when rings are not ours: they keep no state. */
+    refusalTag = hex8();
     ring;
     /** The last ring once over: a repeated INVITE gets the same final answer. */
     lastRing;
@@ -315,6 +317,9 @@ export class SipClient extends EventEmitter {
     async dial(target, prepare) {
         if (!/^\d{1,10}$/.test(target)) {
             throw new CallError('destinatario non valido');
+        }
+        if (!this.o.calls) {
+            throw new CallError('videocitofono beta spento');
         }
         if (!this.registered) {
             throw new CallError('non registrato sul cloud Vimar');
@@ -630,6 +635,13 @@ export class SipClient extends EventEmitter {
             else {
                 this.trySend(this.response(m, '481 Call/Transaction Does Not Exist'));
             }
+            return;
+        }
+        if (!this.o.calls) {
+            // The relay forks a ring to every device of the apartment. 486 ends our branch at once and leaves the others
+            // ringing; a 6xx would stop them all, and an 18x would open a call here. No state, no socket, no media.
+            this.trySend(this.response(m, '486 Busy Here', { tag: this.refusalTag }));
+            this.log.debug('squillo lasciato al Tab e all’app View');
             return;
         }
         const known = this.ring?.callId === m.callId

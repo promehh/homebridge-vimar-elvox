@@ -61,7 +61,7 @@ async function setup(c: Partial<CloudOptions> = {}, p: Partial<PlantOptions> = {
   await cloud.start();
   plant = new Plant({
     credentials: credentialsFromQr(makeQr()), deviceName: 'Homebridge', cameraTarget: '', doorTarget: '', doorCommand: '', statusTarget: '',
-    openCurrent: false, answerOnView: false, importPhonebook: false, videoKbps: 256, maxViewSeconds: 120, maxCallSeconds: 300, resumeView: false, storageDir: dir, ...p,
+    openCurrent: false, answerOnView: false, importPhonebook: false, videoDoorbellBeta: true, videoKbps: 256, maxViewSeconds: 120, maxCallSeconds: 300, resumeView: false, storageDir: dir, ...p,
   }, log);
   const snapshots = new Snapshots(ffmpeg, log);
   plant.on('media', (m) => snapshots.attach(m));

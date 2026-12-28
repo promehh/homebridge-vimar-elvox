@@ -13,6 +13,8 @@ export interface ActuatorConfig {
 
 export interface PlantConfig {
   name: string;
+  /** Doorbell, video and voice in Home. Off: only the actuators, and rings are left to the Tab and the View app. */
+  videoDoorbellBeta: boolean;
   pairingQr: string;
   pairingQrImage: string;
   doorName: string;
@@ -72,6 +74,7 @@ export function readPlants(config: PlatformConfig, warn: (m: string) => void): P
     });
     return {
       name, doorCommand, actuators,
+      videoDoorbellBeta: p.videoDoorbellBeta === true, // nothing but an explicit choice turns it on
       pairingQr: text(p.pairingQr),
       pairingQrImage: text(p.pairingQrImage),
       doorName: text(p.doorName) || 'Porta',

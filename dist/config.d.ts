@@ -11,6 +11,8 @@ export interface ActuatorConfig {
 }
 export interface PlantConfig {
     name: string;
+    /** Doorbell, video and voice in Home. Off: only the actuators, and rings are left to the Tab and the View app. */
+    videoDoorbellBeta: boolean;
     pairingQr: string;
     pairingQrImage: string;
     doorName: string;

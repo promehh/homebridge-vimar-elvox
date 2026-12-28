@@ -3,7 +3,7 @@ import type { API, PlatformAccessory, Service } from 'homebridge';
 import type { Plant } from '../vimar/plant.js';
 import { type SafeLog } from '../vimar/redact.js';
 import type { FfmpegInfo } from './ffmpeg.js';
-export declare const VERSION = "1.0.21";
+export declare const VERSION = "1.1.0";
 export declare function setInfo(api: API, accessory: PlatformAccessory, model: string, serial: string): void;
 /** A lock that opens on command and shows itself closed again after a moment: the plant tells no state. */
 export declare function setupLock(api: API, service: Service, relockSeconds: number, open: () => Promise<void>, log: SafeLog): void;

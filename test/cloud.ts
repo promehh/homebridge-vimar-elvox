@@ -95,6 +95,11 @@ export class FakeCloud {
   call?: PanelCall;
   /** Every dialog still open: more than one call at once means that the single line was not respected. */
   readonly open = new Set<PanelCall>();
+  /**
+   * Rings that the Tab and the phones with the View app are ringing for. As the real relay does (RFC 3261 §16.7),
+   * a 2xx or a 6xx from any device stops the others, any other refusal ends only the branch it came from.
+   */
+  readonly tabRings = new Set<string>();
   /** Panels called (INVITE accepted for processing), in order. */
   readonly dialed: string[] = [];
   /** Calls placed while another one of ours was still open. */
@@ -197,6 +202,9 @@ export class FakeCloud {
     this.raw.push(raw);
     this.log.push(m);
     [...this.wakers].forEach((f) => f());
+    if (m.cseqMethod === 'INVITE' && ((m.code >= 200 && m.code < 300) || m.code >= 600)) {
+      this.tabRings.delete(m.callId);
+    }
     if (m.code || m.method === 'ACK') {
       const c = [...this.open].find((x) => x.callId === m.callId);
       if (m.method === 'ACK' && c?.peer && m.get('route') === this.recordRoute) {
@@ -314,18 +322,25 @@ export class FakeCloud {
 
   /** The visitor presses the button. The relay forks the INVITE: same Call-ID, two branches. */
   async press(panel = '55001'): Promise<{ callId: string; branch: string; fork: string }> {
+    const { c, ...ring } = await this.ring(panel);
+    const seen = await this.waitFor('183', (m) => m.code === 183 && m.callId === ring.callId);
+    c.peer = parseSdp(seen.body);
+    this.startMedia(c);
+    return ring;
+  }
+
+  /** The same, whatever we answer. */
+  async ring(panel = '55001'): Promise<{ c: PanelCall; callId: string; branch: string; fork: string }> {
     const callId = `ring-${randomBytes(4).toString('hex')}`;
     const from = `<sip:${panel}@${DOMAIN}>;tag=vis${randomBytes(2).toString('hex')}`;
     const c = await this.openCall(panel, true, callId, from, `<sip:${USER}@${DOMAIN}>`, '');
     const branch = `z9hG4bKr${randomBytes(4).toString('hex')}`;
     const fork = `${branch}f`;
+    this.tabRings.add(callId);
     for (const b of [branch, fork]) {
       this.request('INVITE', c, b, this.sdp(c), 1);
     }
-    const seen = await this.waitFor('183', (m) => m.code === 183 && m.callId === callId);
-    c.peer = parseSdp(seen.body);
-    this.startMedia(c);
-    return { callId, branch, fork };
+    return { c, callId, branch, fork };
   }
 
   request(method: string, c: { callId: string; from: string; to: string }, branch: string, body = '', cseq = ++this.cseq, extra: string[] = []): void {

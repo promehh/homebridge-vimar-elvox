@@ -16,6 +16,8 @@ export interface PlantOptions extends LineOptions {
     openCurrent: boolean;
     importPhonebook: boolean;
     videoKbps: number;
+    /** Rings, calls and video. Off: only phonebook and commands. */
+    videoDoorbellBeta: boolean;
     storageDir: string;
 }
 export interface PlantEvents {

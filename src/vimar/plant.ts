@@ -21,6 +21,8 @@ export interface PlantOptions extends LineOptions {
   openCurrent: boolean;
   importPhonebook: boolean;
   videoKbps: number;
+  /** Rings, calls and video. Off: only phonebook and commands. */
+  videoDoorbellBeta: boolean;
   storageDir: string;
 }
 
@@ -52,6 +54,7 @@ export class Plant extends EventEmitter<PlantEvents> {
     log.redactor.add(this.store.state.imei, this.store.state.uuid);
     this.sip = new SipClient({
       credentials: c, deviceName: o.deviceName, imei: this.store.state.imei, uuid: this.store.state.uuid, videoKbps: o.videoKbps,
+      calls: o.videoDoorbellBeta,
     }, log);
 
     this.sip.on('registered', (up) => {
@@ -212,7 +215,9 @@ export class Plant extends EventEmitter<PlantEvents> {
       }
     }
     if (!this.store.state.phonebook) {
-      this.log.info('l’impianto non ha fornito la rubrica: uso porta e targa predefinite o quelle in configurazione');
+      this.log.info(this.o.videoDoorbellBeta
+        ? 'l’impianto non ha fornito la rubrica: uso porta e targa predefinite o quelle in configurazione'
+        : 'l’impianto non ha fornito la rubrica: aggiungi gli attuatori nella configurazione');
     }
   }
 

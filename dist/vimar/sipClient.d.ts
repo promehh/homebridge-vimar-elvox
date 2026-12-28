@@ -9,6 +9,8 @@ export interface SipOptions {
     uuid: string;
     /** b=AS asked to the panel, kbit/s. */
     videoKbps: number;
+    /** Takes rings and places calls. Off: only the commands, and every ring is left to the other devices. */
+    calls: boolean;
 }
 export type EndReason = 'hangup' | 'remote' | 'elsewhere' | 'cancelled' | 'timeout' | 'connection' | 'declined' | 'yielded';
 export interface SipEvents {
@@ -56,6 +58,8 @@ export declare class SipClient extends EventEmitter<SipEvents> {
     private readonly transactions;
     private readonly seen;
     private cseq;
+    /** Tag of the refusals when rings are not ours: they keep no state. */
+    private readonly refusalTag;
     private ring?;
     /** The last ring once over: a repeated INVITE gets the same final answer. */
     private lastRing?;

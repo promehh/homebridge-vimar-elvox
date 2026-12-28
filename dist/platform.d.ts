@@ -13,6 +13,11 @@ export declare class VimarElvoxPlatform implements DynamicPlatformPlugin {
     private launch;
     private credentials;
     private addPlant;
+    /** The doorbell of the first panel. */
+    private addDoorbell;
+    private doorbellId;
+    /** Every doorbell of this plant in the bridge, and nothing else: the first by its id, the others by their panel. */
+    private removeDoorbells;
     private publish;
     private remove;
     /** Extra panels from the phonebook, each as its own bridged doorbell. */

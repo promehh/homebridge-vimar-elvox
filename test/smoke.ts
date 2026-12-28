@@ -21,7 +21,7 @@ writeFileSync(join(dir, 'config.json'), JSON.stringify({
   bridge: { name: 'Prova', username: '0E:21:3C:44:55:66', port: 51999, pin: PIN, advertiser: 'ciao' },
   platforms: [{
     platform: 'VimarElvox', name: 'Vimar', debug: true,
-    plants: [{ name: 'Condominio', pairingQr: qr, actuators: [
+    plants: [{ name: 'Condominio', pairingQr: qr, videoDoorbellBeta: true, actuators: [
       { name: 'Cancello', command: 'ACT_2', target: '55003', type: 'lock' }, { name: 'Luce scale', command: 'LIGHT_1', type: 'switch' }] }],
   }],
 }));

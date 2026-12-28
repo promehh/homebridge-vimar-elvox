@@ -73,7 +73,7 @@ export async function setup(c: Partial<CloudOptions> = {}, p: Partial<PlantOptio
   await cloud.start();
   const plant = new Plant({
     credentials: credentialsFromQr(makeQr()), deviceName: 'Homebridge', cameraTarget: '', doorTarget: '', doorCommand: '', statusTarget: '',
-    openCurrent: false, answerOnView: false, importPhonebook: false, videoKbps: 2048, maxViewSeconds: 120, maxCallSeconds: 300,
+    openCurrent: false, answerOnView: false, importPhonebook: false, videoDoorbellBeta: true, videoKbps: 2048, maxViewSeconds: 120, maxCallSeconds: 300,
     resumeView: true, graceMs: 700, resumeMinMs: 1000, cooldownMs: 300, storageDir: mkdtempSync(join(tmpdir(), 'elvox-s-')), ...p,
   }, log);
   (plant as any).store.state.phonebook = {

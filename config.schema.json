@@ -3,7 +3,7 @@
   "pluginType": "platform",
   "singular": true,
   "strictValidation": false,
-  "headerDisplay": "Videocitofoni **Elvox/Vimar Due Fili Plus** (Tab 7S Up 40517 e simili) in Apple Home. Il QR di abbinamento contiene la password del citofono: non condividerlo e non pubblicarlo.",
+  "headerDisplay": "Cancelli, porte e luci degli impianti **Elvox/Vimar Due Fili Plus** (Tab 7S Up 40517 e simili) in Apple Home. Il QR di abbinamento contiene la password del citofono: non condividerlo e non pubblicarlo.",
   "footerDisplay": "Guida e risoluzione problemi: [README](https://github.com/promehh/homebridge-vimar-elvox#readme)",
   "schema": {
     "type": "object",
@@ -12,13 +12,17 @@
       "plants": {
         "type": "array",
         "title": "Impianti",
-        "description": "Uno per ogni impianto dell’app View che ha un videocitofono. Se nell’app scegli tra casa e condominio, qui serve quello su cui suona il campanello (di solito il condominio).",
+        "description": "Uno per ogni impianto dell’app View con cancelli, porte o luci da comandare. Se nell’app scegli tra casa e condominio, di solito serve il condominio.",
         "items": {
           "type": "object",
           "properties": {
             "name": {
               "type": "string", "title": "Nome", "default": "Condominio", "required": true,
-              "description": "È anche il nome del campanello principale in Casa."
+              "description": "Riconosce l’impianto nel log. Con il videocitofono beta è anche il nome del campanello principale."
+            },
+            "videoDoorbellBeta": {
+              "type": "boolean", "title": "Abilita videocitofono beta in Casa", "default": false,
+              "description": "Funzione avanzata e sperimentale: attivala solo se vuoi campanello, video e audio delle targhe in Casa. Le opzioni qui sotto valgono solo quando è accesa."
             },
             "pairingQr": {
               "type": "string", "title": "Testo del QR di abbinamento",
@@ -28,13 +32,13 @@
               "type": "string", "title": "Oppure: percorso di una foto del QR", "placeholder": "/var/lib/homebridge/qr.jpg",
               "description": "JPEG o PNG sul dispositivo dove gira Homebridge. Usato solo se il testo qui sopra è vuoto."
             },
-            "doorName": { "type": "string", "title": "Nome della serratura", "default": "Porta" },
-            "lock": { "type": "boolean", "title": "Mostra la serratura nel campanello", "default": true },
+            "doorName": { "type": "string", "title": "Nome della serratura nel campanello", "default": "Porta" },
+            "lock": { "type": "boolean", "title": "Serratura nel campanello", "default": true },
             "relockSeconds": {
-              "type": "integer", "title": "Secondi prima che la serratura torni chiusa in Casa", "default": 5, "minimum": 1, "maximum": 60
+              "type": "integer", "title": "Secondi prima che una serratura torni chiusa in Casa", "default": 5, "minimum": 1, "maximum": 60
             },
             "importPhonebook": {
-              "type": "boolean", "title": "Rileva porta, targa e attuatori dall’impianto", "default": true,
+              "type": "boolean", "title": "Rileva gli attuatori dall’impianto", "default": true,
               "description": "Li legge dalla rubrica dell’impianto sul cloud Vimar, come l’app View."
             },
             "actuators": {
@@ -77,7 +81,7 @@
               "description": "Molte targhe chiudono da sole dopo circa 10 secondi. Acceso: il video riprende da solo nella stessa finestra, fino alla durata massima della vista. Spento: il video si ferma lì."
             },
             "openCurrent": {
-              "type": "boolean", "title": "Durante uno squillo apri l’ingresso che sta chiamando (OPEN_CURRENT)", "default": false,
+              "type": "boolean", "title": "Durante uno squillo la serratura del campanello apre l’ingresso che chiama (OPEN_CURRENT)", "default": false,
               "description": "Per i condomini con più targhe dietro un gateway, dove l’app View apre solo durante la chiamata."
             },
             "videoKbps": {
@@ -91,7 +95,7 @@
               "description": "Il cloud perde qualche pacchetto su cento: più alta è la qualità, più spesso l'immagine si rovina. Casa mostra comunque circa 300 kbit/s. Le targhe possono ignorare i valori intermedi."
             },
             "highQuality": {
-              "type": "boolean", "title": "Alta qualità (vecchia impostazione)", "default": false,
+              "type": "boolean", "title": "Alta qualità", "default": false,
               "description": "Vale 2048 kbit/s, e solo se la qualità qui sopra non è scelta."
             },
             "bridged": {
@@ -101,8 +105,9 @@
             "cameraTarget": {
               "type": "string", "title": "ID della targa da chiamare per il video", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$"
             },
-            "doorTarget": { "type": "string", "title": "ID della targa che apre la porta", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$" },
-            "doorCommand": { "type": "string", "title": "Comando di apertura della porta", "placeholder": "automatico", "maxLength": 64 },
+            "doorTarget": { "type": "string", "title": "ID della targa della porta principale", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$",
+              "description": "È la targa a cui vanno i comandi degli attuatori senza un ID proprio." },
+            "doorCommand": { "type": "string", "title": "Comando della serratura nel campanello", "placeholder": "automatico", "maxLength": 64 },
             "statusTarget": {
               "type": "string", "title": "ID a cui chiedere la rubrica (PICG)", "placeholder": "automatico", "pattern": "^[0-9]{0,10}$"
             },
@@ -119,7 +124,7 @@
       "deviceName": {
         "type": "string", "title": "Nome con cui Homebridge si presenta all’impianto", "default": "Homebridge", "pattern": "^[ -~]*$"
       },
-      "ffmpegPath": { "type": "string", "title": "Percorso di ffmpeg", "placeholder": "quello incluso nel plugin" },
+      "ffmpegPath": { "type": "string", "title": "Percorso di ffmpeg (solo videocitofono beta)", "placeholder": "quello incluso nel plugin" },
       "debug": {
         "type": "boolean", "title": "Log dettagliato", "default": false, "description": "Le credenziali restano nascoste anche così."
       }
@@ -133,7 +138,7 @@
       "title": "Impianti",
       "buttonText": "Aggiungi impianto",
       "items": [
-        "plants[].name", "plants[].pairingQr", "plants[].pairingQrImage", "plants[].doorName", "plants[].importPhonebook",
+        "plants[].name", "plants[].pairingQr", "plants[].pairingQrImage", "plants[].importPhonebook",
         {
           "type": "fieldset", "title": "Attuatori", "expandable": true, "expanded": false,
           "items": [
@@ -143,14 +148,14 @@
                 "plants[].actuators[].name", "plants[].actuators[].command", "plants[].actuators[].target", "plants[].actuators[].type", "plants[].actuators[].onSeconds"
               ]
             },
-            "plants[].hiddenActuators"
+            "plants[].hiddenActuators", "plants[].relockSeconds", "plants[].doorTarget", "plants[].statusTarget"
           ]
         },
         {
-          "type": "fieldset", "title": "Opzioni avanzate", "expandable": true, "expanded": false,
+          "type": "fieldset", "title": "Beta / Advanced — Videocitofono (solo expert user)", "expandable": true, "expanded": false,
           "items": [
-            "plants[].answerOnView", "plants[].resumeView", "plants[].openCurrent", "plants[].videoKbps", "plants[].highQuality", "plants[].bridged", "plants[].lock", "plants[].relockSeconds",
-            "plants[].cameraTarget", "plants[].doorTarget", "plants[].doorCommand", "plants[].statusTarget",
+            "plants[].videoDoorbellBeta", "plants[].bridged", "plants[].lock", "plants[].doorName", "plants[].doorCommand", "plants[].openCurrent",
+            "plants[].answerOnView", "plants[].resumeView", "plants[].videoKbps", "plants[].highQuality", "plants[].cameraTarget",
             "plants[].maxViewSeconds", "plants[].maxCallSeconds"
           ]
         }

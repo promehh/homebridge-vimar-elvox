@@ -33,6 +33,7 @@ export function readPlants(config, warn) {
         });
         return {
             name, doorCommand, actuators,
+            videoDoorbellBeta: p.videoDoorbellBeta === true, // nothing but an explicit choice turns it on
             pairingQr: text(p.pairingQr),
             pairingQrImage: text(p.pairingQrImage),
             doorName: text(p.doorName) || 'Porta',
