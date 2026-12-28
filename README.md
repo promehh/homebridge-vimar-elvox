@@ -28,17 +28,17 @@ Per gli utenti esperti c'è anche un videocitofono in Casa, in beta e spento: ve
 Nella Homebridge UI apri il menu **⋮ → Terminale** (oppure usa `sudo hb-shell` in SSH) e incolla:
 
 ```bash
-npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
+npm --prefix /var/lib/homebridge install https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.1.0.tar.gz
 ```
 
 Se Homebridge è installato con `npm install -g`, il comando è:
 
 ```bash
-sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/heads/main.tar.gz
+sudo npm install -g https://github.com/promehh/homebridge-vimar-elvox/archive/refs/tags/v1.1.0.tar.gz
 ```
 
 Poi riavvia Homebridge, o solo il child bridge se il plugin ne ha uno. Il plugin non è su npm, quindi la UI non segnala gli aggiornamenti: per
-aggiornare ripeti lo stesso comando.
+aggiornare ripeti lo stesso comando sostituendo `v1.1.0` con il tag della nuova release.
 
 ## Configurazione
 
